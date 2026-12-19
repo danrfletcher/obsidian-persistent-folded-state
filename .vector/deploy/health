@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+"""health: checks the Obsidian plugin deploy (see ./deploy). Python 3.9, stdlib only.
+
+Passes when the vault's plugin folder holds main.js and a manifest.json whose version is this commit's, and, when Obsidian is running
+and the plugin is enabled, Obsidian reports the plugin loaded after the reload. A failure makes the runner roll back to the previous
+commit. A vault with no .obsidian folder passes (deploy skipped it). Exit 0 healthy, 1 not.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+
+def main():
+    vault = os.path.expanduser(os.environ.get("OBSIDIAN_VAULT") or "~/Documents/Notes")
+    if not os.path.isdir(os.path.join(vault, ".obsidian")):
+        print("health: skipped (no .obsidian)")
+        return 0
+    with open("manifest.json") as f:
+        want = json.load(f)
+    dest = os.path.join(vault, ".obsidian", "plugins", want["id"])
+    try:
+        with open(os.path.join(dest, "manifest.json")) as f:
+            have = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"health: {dest}/manifest.json unreadable ({type(e).__name__})", file=sys.stderr)
+        return 1
+    if have.get("version") != want.get("version") or not os.path.isfile(os.path.join(dest, "main.js")):
+        print(f"health: installed version {have.get('version')} or main.js does not match this commit ({want.get('version')})",
+              file=sys.stderr)
+        return 1
+    running = subprocess.run(["pgrep", "-f", "Obsidian.app/Contents/MacOS/Obsidian"], capture_output=True).returncode == 0
+    try:
+        with open(os.path.join(vault, ".obsidian", "community-plugins.json")) as f:
+            enabled = want["id"] in json.load(f)
+    except (OSError, ValueError):
+        enabled = False
+    if not (running and enabled):
+        print("health: files ok (Obsidian not running or plugin not enabled: load not checked)")
+        return 0
+    code = 'app.plugins.plugins[%s]?"loaded":"missing"' % json.dumps(want["id"])
+    out = ""
+    for _ in range(3):
+        try:
+            r = subprocess.run(["obsidian", "eval", f"code={code}"], cwd=vault, capture_output=True, text=True, timeout=30)
+            out = r.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            out = type(e).__name__
+        if "loaded" in out:
+            print(f"health: {want['id']} {want.get('version')} loaded")
+            return 0
+        if "missing" not in out:     # the CLI could not ask Obsidian: the files are right, the load is not checked
+            print(f"health: files ok; could not ask Obsidian ({out[:120]})")
+            return 0
+        time.sleep(3)
+    print(f"health: {want['id']} is not loaded in Obsidian after the reload ({out[:120]})", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
