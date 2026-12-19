@@ -1,0 +1,146 @@
+#!/usr/bin/python3
+"""deploy: the Obsidian plugin deploy hook (build pipeline continuous deploy, target `checkout`). Python 3.9, stdlib only.
+
+Run by the build pipeline's deploy runner with cwd = this repo's dev checkout, at the commit just fetched (VECTOR_DEPLOY_SHA, which must
+be HEAD). It installs that commit's build into the Obsidian vault:
+
+  1. export     the committed tree of HEAD (`git archive`) into a temporary folder; the checkout itself is never written, so it stays clean
+  2. build      `npm ci` then `npm run build` in that folder, in their own process group, killed whole at the deadline
+  3. install    main.js, manifest.json and styles.css (when the build has one) into <vault>/.obsidian/plugins/<manifest id>/, each written
+                to a temporary name and renamed into place. Nothing else in that folder is touched: data.json is the plugin's settings.
+  4. reload     `obsidian plugin:reload id=<id>` when Obsidian is running and the plugin is enabled. A reload that fails is reported and is
+                not a failed deploy: the new files load on Obsidian's next start.
+
+The vault is $OBSIDIAN_VAULT (the deploy entry's env), else ~/Documents/Notes. A vault with no .obsidian folder is skipped with a line.
+A rollback runs this again at the previous commit, so it works at any commit. Exit codes: 0 installed (or skipped), 1 a step failed (one
+line on stderr naming it), 2 VECTOR_DEPLOY_SHA unset or not HEAD.
+"""
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+BUDGET_S = int(os.environ.get("PLUGIN_DEPLOY_BUDGET_S", "1000"))   # under the runner's 1200 s hook limit
+START = time.monotonic()
+OUT_DIRS = ("", "dist", "build")                                    # where a build may leave main.js
+FILES = ("main.js", "manifest.json", "styles.css")
+
+
+class StepFailed(Exception):
+    def __init__(self, step, why):
+        super().__init__(f"{step}: {why}")
+
+
+def left():
+    return BUDGET_S - (time.monotonic() - START)
+
+
+def run(step, cmd, cwd, env=None):
+    t = left()
+    if t <= 5:
+        raise StepFailed(step, "no time left")
+    print(f"[{step}] {' '.join(cmd)}", flush=True)
+    try:
+        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+    except FileNotFoundError:
+        raise StepFailed(step, f"{cmd[0]} is not on PATH")
+    try:
+        rc = p.wait(timeout=t)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.wait()
+        raise StepFailed(step, f"timed out after {int(t)} s")
+    if rc != 0:
+        raise StepFailed(step, f"exit {rc}")
+
+
+def npm_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("VECTOR_")}
+    env.setdefault("HOME", os.path.expanduser("~"))
+    env["CI"] = "1"
+    return env
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def obsidian_running():
+    return subprocess.run(["pgrep", "-f", "Obsidian.app/Contents/MacOS/Obsidian"], capture_output=True).returncode == 0
+
+
+def plugin_enabled(vault, pid):
+    try:
+        with open(os.path.join(vault, ".obsidian", "community-plugins.json")) as f:
+            return pid in json.load(f)
+    except (OSError, ValueError):
+        return False
+
+
+def main():
+    sha = os.environ.get("VECTOR_DEPLOY_SHA")
+    if not sha or git("rev-parse", "HEAD") != git("rev-parse", sha):
+        print("deploy: VECTOR_DEPLOY_SHA is unset or is not HEAD", file=sys.stderr)
+        return 2
+    vault = os.path.expanduser(os.environ.get("OBSIDIAN_VAULT") or "~/Documents/Notes")
+    if not os.path.isdir(os.path.join(vault, ".obsidian")):
+        print(f"deploy: skipped ({vault}/.obsidian does not exist)")
+        return 0
+    with open("manifest.json") as f:
+        pid = json.load(f)["id"]
+    dest = os.path.join(vault, ".obsidian", "plugins", pid)
+    work = tempfile.mkdtemp(prefix=f"plugin-deploy-{pid}-")
+    try:
+        arch = subprocess.Popen(["git", "archive", "HEAD"], stdout=subprocess.PIPE)
+        tar = subprocess.run(["tar", "-x", "-C", work], stdin=arch.stdout)
+        arch.stdout.close()
+        if arch.wait() != 0 or tar.returncode != 0:
+            raise StepFailed("export", "git archive | tar failed")
+        run("npm ci", ["npm", "ci", "--no-audit", "--no-fund"], work, npm_env())
+        run("build", ["npm", "run", "build"], work, npm_env())
+        built = next((os.path.join(work, d) for d in OUT_DIRS if os.path.isfile(os.path.join(work, d, "main.js"))), None)
+        if not built:
+            raise StepFailed("build", "no main.js in the build output")
+        srcs = {}
+        for name in FILES:
+            for base in (built, work):
+                if os.path.isfile(os.path.join(base, name)):
+                    srcs[name] = os.path.join(base, name)
+                    break
+        if "manifest.json" not in srcs:
+            raise StepFailed("build", "no manifest.json")
+        os.makedirs(dest, exist_ok=True)
+        for name, src in srcs.items():
+            tmp = os.path.join(dest, f".{name}.deploying")
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, os.path.join(dest, name))
+        print(f"[install] {', '.join(sorted(srcs))} -> {dest} at {sha[:8]}")
+    except StepFailed as e:
+        print(f"deploy: {e}", file=sys.stderr)
+        return 1
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if not obsidian_running():
+        print("[reload] skipped: Obsidian is not running (the new build loads on its next start)")
+    elif not plugin_enabled(vault, pid):
+        print(f"[reload] skipped: {pid} is not enabled in this vault")
+    else:
+        try:
+            r = subprocess.run(["obsidian", "plugin:reload", f"id={pid}"], cwd=vault, capture_output=True, text=True, timeout=60)
+            line = " ".join((r.stdout + r.stderr).split())[:200] or f"exit {r.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as e:
+            line = f"failed ({type(e).__name__}); the new build loads on Obsidian's next start"
+        print(f"[reload] {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
