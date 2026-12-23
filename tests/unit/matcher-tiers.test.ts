@@ -20,6 +20,10 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+/** These tests replace `similarity()` with fixed scores, so the matcher's exact skip (which
+ * reasons from the real text) is off. */
+const FIXED_SCORES = { skipUnreachable: false };
+
 describe("G4 Tier 1 (exact): C5", () => {
 	it("identical normalized text under the same (empty) parent is exact, with no similarity() call", async () => {
 		const spy = vi.spyOn(similarityModule, "similarity");
@@ -44,7 +48,7 @@ describe("G4 Tier 2 (positional): C6 boundary at 39/40/41%", () => {
 		[0.41, "positional"],
 	])("similarity %s -> %s (threshold is %s)", async (score, expected) => {
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(score as number);
-		const [result] = await matchAnchors(stored, candidates);
+		const [result] = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(result.tier).toBe(expected);
 		if (expected === "none") expect((result as { reason: string }).reason).toBe("below-threshold");
 		expect(POSITIONAL_THRESHOLD).toBe(0.4);
@@ -63,7 +67,7 @@ describe("G4 Tier 3 (fuzzy): C7 character-split boundary at 19/20 characters", (
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(0.7);
 		const stored = anchorsFrom(`- [ ] ${"a".repeat(length)}`);
 		const candidates = anchorsFrom(`# Section\n\t- [ ] ${"b".repeat(length)}`);
-		const [result] = await matchAnchors(stored, candidates);
+		const [result] = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(result.tier).toBe(expected);
 	});
 
@@ -81,7 +85,7 @@ describe("G4 Tier 3: C7 percentage boundaries, inclusive (\"at least\")", () => 
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(score as number);
 		const stored = anchorsFrom(`- [ ] ${"a".repeat(25)}`);
 		const candidates = anchorsFrom(`# Section\n\t- [ ] ${"b".repeat(25)}`);
-		const [result] = await matchAnchors(stored, candidates);
+		const [result] = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(result.tier).toBe(expected);
 	});
 
@@ -93,7 +97,7 @@ describe("G4 Tier 3: C7 percentage boundaries, inclusive (\"at least\")", () => 
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(score as number);
 		const stored = anchorsFrom(`- [ ] ${"a".repeat(15)}`);
 		const candidates = anchorsFrom(`# Section\n\t- [ ] ${"b".repeat(15)}`);
-		const [result] = await matchAnchors(stored, candidates);
+		const [result] = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(result.tier).toBe(expected);
 	});
 
@@ -109,10 +113,10 @@ describe("G4 C8: \"shorter text\" is the shorter of the two strings being compar
 		const candidates = anchorsFrom(`# Section\n\t- [ ] ${"b".repeat(30)}`);
 
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(0.79);
-		expect((await matchAnchors(stored, candidates))[0].tier).toBe("none");
+		expect((await matchAnchors(stored, candidates, FIXED_SCORES))[0].tier).toBe("none");
 
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(0.8);
-		expect((await matchAnchors(stored, candidates))[0].tier).toBe("fuzzy");
+		expect((await matchAnchors(stored, candidates, FIXED_SCORES))[0].tier).toBe("fuzzy");
 	});
 });
 
@@ -140,7 +144,7 @@ describe("G4 C10: ambiguity folds nothing", () => {
 		// (their own texts differ from each other and from the stored anchor).
 		const candidates = anchorsFrom("# A\n\t- [ ] candidate one\n# B\n\t- [ ] candidate two");
 
-		const [result] = await matchAnchors(stored, candidates);
+		const [result] = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(result).toEqual({ tier: "none", reason: "ambiguous" });
 	});
 
@@ -151,7 +155,7 @@ describe("G4 C10: ambiguity folds nothing", () => {
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(0.39);
 		const stored = anchorsFrom("- [ ] alpha");
 		const candidates = anchorsFrom("# Section\n\t- [ ] alpha-renamed");
-		const [result] = await matchAnchors(stored, candidates);
+		const [result] = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(result.tier).toBe("none");
 		expect("target" in result).toBe(false);
 	});

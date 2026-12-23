@@ -13,10 +13,10 @@
  * on the same matched set without this file ever having to find or coordinate with the other
  * pane's view.
  *
- * E6 (yielding): the matcher's own `yieldToHost` is a no-op by default (src/matcher.ts is kept
- * pure and timer-free) — this is the one place that injects a real one, a plain
- * `window.setTimeout(resolve, 0)`, so a large note's chunked matching run actually yields back
- * to the browser between chunks instead of running in one uninterrupted synchronous burst.
+ * E6 (yielding): the matcher's own `yieldForWork` is a no-op by default (src/matcher.ts is kept
+ * pure and timer-free) — the note passes inject a real one, a plain
+ * `window.setTimeout(resolve, 0)`, so a large note's matching run yields back to the browser as
+ * its work adds up instead of running in one uninterrupted synchronous burst.
  *
  * E3/E11 ("a user fold or unfold during the window wins"): the anchors matched against are a
  * snapshot — `store.get(path)` read once, synchronously, before the (possibly slow, chunked)
@@ -121,12 +121,12 @@ export interface DeferredFoldTarget {
 
 export interface RestoreRunDeps {
 	store: FoldStore;
-	/** Passed through to `matchAnchors` verbatim except for `yieldToHost`, which this file
-	 * always supplies for real (see the file comment) — a caller-supplied `yieldToHost` here
+	/** Passed through to `matchAnchors` verbatim except for `yieldForWork`, which this file
+	 * always supplies for real (see the file comment) — a caller-supplied `yieldForWork` here
 	 * still wins, so a test can override it (e.g. to count yields, or avoid needing fake-timer
-	 * ticks for a small fixture that never actually hits a chunk boundary). */
+	 * ticks for a small fixture that never does enough work to yield). */
 	matcherOptions?: MatcherOptions;
-	/** The window whose `setTimeout` backs the default `yieldToHost` — defaults to the real
+	/** The window whose `setTimeout` backs the default `yieldForWork` — defaults to the real
 	 * `window`, overridable the same way `FoldStore`/`SettleDebouncer` already are (popout
 	 * windows, tests). */
 	window?: Window;
@@ -455,7 +455,7 @@ export async function restoreSettledChange(
 	const candidates = buildAnchors(text);
 	const candidateAnchors = candidates.map((c) => c.anchor);
 	const win = deps.window ?? window;
-	const matcherOptions: MatcherOptions = { yieldToHost: defaultYieldToHost(win), ...deps.matcherOptions };
+	const matcherOptions: MatcherOptions = { yieldForWork: defaultYieldToHost(win), ...deps.matcherOptions };
 
 	// G6/R1: the same reload that re-matches the active folds also retries whatever's dormant
 	// for this file — against the very same candidates, and in the very same `matchAnchors`
@@ -540,13 +540,15 @@ export async function restoreSettledChange(
 		const activeFolds = refreshMatchedFolds(latest.folds, storedAnchors, matches, candidates);
 
 		let dormantList = dormantResult.stillDormant;
+		const missed: Anchor[] = [];
 		for (let i = 0; i < storedAnchors.length; i++) {
 			if (matches[i]?.tier !== "none") continue;
 			const key = anchorKey(storedAnchors[i]);
 			if (!activeFolds.has(key)) continue; // E3: the user already removed it meanwhile
 			activeFolds.delete(key);
-			dormantList = addDormant(dormantList, storedAnchors[i], now);
+			missed.push(storedAnchors[i]);
 		}
+		dormantList = addDormant(dormantList, missed, now);
 
 		// R1/G6: a dormant match the plan actually acted on (folding it now, or deferring it
 		// for G13) is promoted to the active list — the "successful retry" the matcher found.

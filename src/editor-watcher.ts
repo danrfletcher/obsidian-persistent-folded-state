@@ -129,7 +129,7 @@ import { buildBaseline } from "./baseline";
 import { checkPass, runSerialised, type LoadWaitIo, type PassGate } from "./load-wait";
 import { groupCandidatesByStartLine, liveFoldedLineRanges, resolveCandidateForLiveRange } from "./live-folds";
 import { anchorKey, buildAnchors, parseAnchor } from "./anchors";
-import { MAX_FOLDS, type MatcherOptions } from "./matcher";
+import type { MatcherOptions } from "./matcher";
 import type { FoldStore } from "./fold-store";
 import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticOutcome, type DiagnosticSink } from "./diagnostic-log";
 import type { StoredAnchor } from "./types";
@@ -145,7 +145,7 @@ export interface EditorWatcherDeps {
 	/** Overridable only for tests (fake timers); defaults to the real `window`. */
 	window?: Window;
 	/** Passed through to the matcher for the restore pass (PR-5); overridable only for tests
-	 * (e.g. to shrink the caps/thresholds, or to spy on `yieldToHost`). */
+	 * (e.g. to set limits or thresholds, or to spy on `yieldForWork`). */
 	matcherOptions?: MatcherOptions;
 	/** PR-6 (G6): clock passed through to `restoreSettledChange`'s dormant handling. Defaults to
 	 * `Date.now`; overridable so a test can drive dormancy/expiry with a fake clock. */
@@ -412,7 +412,6 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 					const merged = [...latest.folds];
 					let changed = false;
 					for (const range of liveFolds) {
-						if (merged.length >= MAX_FOLDS) break; // E6: respects the PR-4 cap here too
 						const candidate = resolveCandidateForLiveRange(this.view.state, range, candidatesByStart);
 						if (!candidate) continue; // E5: a range the PR-3 builder can't produce stays skipped
 						const key = anchorKey(candidate.anchor);

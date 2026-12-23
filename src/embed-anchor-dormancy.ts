@@ -15,7 +15,7 @@
  *  - one 10 minutes old is forgotten (`freshDormantAnchors`, wall clock, src/dormant.ts).
  *
  * Reuses src/dormant.ts and the embed re-match planner (src/embed-rematch.ts, and through it the
- * matcher with its thresholds and caps) unchanged. Active and dormant anchors go through one
+ * matcher with its thresholds and the embed limits) unchanged. Active and dormant anchors go through one
  * matcher call, active first, so a block is taken by at most one of them, as for a note
  * (src/fold-restorer.ts). The dormant retries draw on the same per-host comparison budget as the
  * active re-match and run in the same yielded chunks, so typing is never blocked and nothing is
@@ -137,16 +137,17 @@ export async function planEmbedPass(input: EmbedPassInput): Promise<EmbedPassOut
 	// them, folds with no confident place go dormant (a repeat keeps its stamp), and a fold the
 	// matcher never looked at (over the cap) stays exactly as stored.
 	const folds = new Map<string, StoredAnchor>();
-	let dormant = [...stillDormant];
+	const missed: Anchor[] = [];
 	const keep = (anchor: Anchor): void => {
 		if (!folds.has(anchorKey(anchor))) folds.set(anchorKey(anchor), anchor as unknown as StoredAnchor);
 	};
 	stored.forEach((anchor, i) => {
 		const match = activeMatches[i];
 		if (match !== undefined && match.tier !== "none" && candidates[match.target] !== undefined) keep(candidates[match.target].anchor);
-		else if (match !== undefined && match.tier === "none" && match.reason !== "capped") dormant = addDormant(dormant, anchor, input.now);
+		else if (match !== undefined && match.tier === "none" && match.reason !== "capped") missed.push(anchor);
 		else keep(anchor);
 	});
+	const dormant = addDormant(stillDormant, missed, input.now);
 	for (const matched of split.matched) {
 		const block = candidates[matched.candidateIndex];
 		if (block !== undefined) keep(block.anchor);

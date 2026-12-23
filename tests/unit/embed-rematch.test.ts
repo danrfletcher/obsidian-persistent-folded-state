@@ -12,7 +12,8 @@ import type { Anchor } from "../../src/anchors";
 import { HostComparisonBudget, planEmbedRematch } from "../../src/embed-rematch";
 import type { RematchInput } from "../../src/embed-rematch";
 import { hashText } from "../../src/fold-store";
-import { FUZZY_THRESHOLD_LONG, FUZZY_THRESHOLD_SHORT, MAX_COMPARISONS, MAX_FOLDS, POSITIONAL_THRESHOLD, SHORT_LONG_SPLIT } from "../../src/matcher";
+import { FUZZY_THRESHOLD_LONG, FUZZY_THRESHOLD_SHORT, POSITIONAL_THRESHOLD, SHORT_LONG_SPLIT } from "../../src/matcher";
+import { MAX_COMPARISONS, MAX_FOLDS } from "../../src/embed-rematch";
 import * as similarityModule from "../../src/similarity";
 import { anchorsFrom } from "../fixtures/matcher/build-anchors";
 
@@ -34,6 +35,10 @@ function changed(oldText: string, newText: string, pick: (anchors: Anchor[]) => 
 	};
 }
 
+/** These tests replace `similarity()` with fixed scores, so the matcher's exact skip (which
+ * reasons from the real text) is off. */
+const FIXED_SCORES = { skipUnreachable: false };
+
 describe("G3: the tiers and thresholds are the matcher's own", () => {
 	it("re-exports nothing of its own: the constants the rows below use are the matcher's", () => {
 		expect([POSITIONAL_THRESHOLD, FUZZY_THRESHOLD_LONG, FUZZY_THRESHOLD_SHORT, SHORT_LONG_SPLIT]).toEqual([0.4, 0.6, 0.8, 20]);
@@ -53,7 +58,7 @@ describe("G3: the tiers and thresholds are the matcher's own", () => {
 		[POSITIONAL_THRESHOLD + 0.01, "positional"],
 	])("positional (same sibling index and indent): similarity %s -> %s", async (score, tier) => {
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(score);
-		const out = await planEmbedRematch(changed(tasks(["alpha"]), tasks(["alpha renamed"])));
+		const out = await planEmbedRematch({ ...changed(tasks(["alpha"]), tasks(["alpha renamed"])), matcherOptions: FIXED_SCORES });
 		expect(out.matches[0].tier).toBe(tier);
 		expect(out.update !== null).toBe(tier === "positional");
 		expect(out.comparisons).toBe(1);
@@ -73,7 +78,7 @@ describe("G3: the tiers and thresholds are the matcher's own", () => {
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(score);
 		const input = changed(tasks(["first", line]), tasks([`${line} edited`]), (a) => [a[1]]);
 		expect(input.stored[0].siblingIndex).toBe(1);
-		const out = await planEmbedRematch(input);
+		const out = await planEmbedRematch({ ...input, matcherOptions: FIXED_SCORES });
 		expect(out.matches[0].tier).toBe(tier);
 		expect(out.update !== null).toBe(tier === "fuzzy");
 	});
@@ -94,14 +99,14 @@ describe("G3: the tiers and thresholds are the matcher's own", () => {
 describe("E2: ties fold nothing", () => {
 	it("forward: one stored anchor, two candidates scoring the same -> neither is taken", async () => {
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(0.9);
-		const out = await planEmbedRematch(changed(tasks(["a", "b", "review chapter"]), tasks(["review chapter one", "review chapter two"]), (a) => [a[2]]));
+		const out = await planEmbedRematch({ ...changed(tasks(["a", "b", "review chapter"]), tasks(["review chapter one", "review chapter two"]), (a) => [a[2]]), matcherOptions: FIXED_SCORES });
 		expect(out.matches).toEqual([{ tier: "none", reason: "ambiguous" }]);
 		expect(out.update).toBeNull();
 	});
 
 	it("reverse: two stored anchors tied for one candidate -> neither takes it", async () => {
 		vi.spyOn(similarityModule, "similarity").mockReturnValue(0.9);
-		const out = await planEmbedRematch(changed(tasks(["a", "b", "review one", "review two"]), tasks(["review"]), (a) => [a[2], a[3]]));
+		const out = await planEmbedRematch({ ...changed(tasks(["a", "b", "review one", "review two"]), tasks(["review"]), (a) => [a[2], a[3]]), matcherOptions: FIXED_SCORES });
 		expect(out.matches).toEqual([
 			{ tier: "none", reason: "ambiguous" },
 			{ tier: "none", reason: "ambiguous" },
@@ -111,7 +116,7 @@ describe("E2: ties fold nothing", () => {
 
 	it("one stored anchor per block: of two anchors wanting one candidate the better score takes it, the other gets nothing", async () => {
 		vi.spyOn(similarityModule, "similarity").mockImplementation((a) => (a === "review one" ? 0.9 : 0.7));
-		const out = await planEmbedRematch(changed(tasks(["a", "b", "review one", "review two"]), tasks(["review"]), (a) => [a[2], a[3]]));
+		const out = await planEmbedRematch({ ...changed(tasks(["a", "b", "review one", "review two"]), tasks(["review"]), (a) => [a[2], a[3]]), matcherOptions: FIXED_SCORES });
 		expect(out.matches[0]).toEqual({ tier: "fuzzy", target: 0 });
 		expect(out.matches[1].tier).toBe("none");
 		const taken = out.matches.filter((m) => m.tier !== "none");

@@ -24,9 +24,10 @@ describe("E6 C21: at most maxFolds stored anchors are processed, in stored order
 		for (let i = 3; i < 10; i++) expect(results[i]).toEqual({ tier: "none", reason: "capped" });
 	});
 
-	it("MAX_FOLDS defaults to 500", async () => {
-		const { MAX_FOLDS } = await import("../../src/matcher");
-		expect(MAX_FOLDS).toBe(500);
+	it("maxFolds is unlimited by default", async () => {
+		const labels = Array.from({ length: 620 }, (_, i) => `default limit task ${i}`);
+		const results = await matchAnchors(anchorsFrom(tasksMarkdown(labels)), anchorsFrom(tasksMarkdown(labels)));
+		expect(results.filter((r) => r.tier === "exact")).toHaveLength(620);
 	});
 
 	it("maxFolds: 0 caps everything immediately, before any tier runs", async () => {
@@ -74,9 +75,18 @@ describe("E6 C22: at most maxComparisons similarity() calls per run", () => {
 		}
 	});
 
-	it("MAX_COMPARISONS defaults to 5000", async () => {
-		const { MAX_COMPARISONS } = await import("../../src/matcher");
-		expect(MAX_COMPARISONS).toBe(5000);
+	it("maxComparisons is unlimited by default", async () => {
+		// 80 reworded tasks of one length in one run of siblings: after one positional comparison
+		// each, plus 79 fuzzy ones for each that missed, the count passes 5,000.
+		const stored = anchorsFrom(tasksMarkdown(Array.from({ length: 80 }, (_, i) => `default limit ${100 + i}`)));
+		const candidates = anchorsFrom(tasksMarkdown(Array.from({ length: 80 }, (_, i) => `qqqqqqq qqqqq ${100 + i}`)));
+		const spy = vi.spyOn(similarityModule, "similarity");
+
+		const results = await matchAnchors(stored, candidates, { skipUnreachable: false });
+
+		expect(spy.mock.calls.length).toBeGreaterThan(5000);
+		expect(results.some((r) => r.tier === "none" && r.reason === "capped")).toBe(false);
+		vi.restoreAllMocks();
 	});
 
 	it("PR-6 (E7): the smaller budget an embed is handed because other embeds of its host spent some stops its comparing early and returns capped", async () => {

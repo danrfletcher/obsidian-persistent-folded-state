@@ -11,7 +11,6 @@ import { codeFolding, foldEffect } from "@codemirror/language";
 import { buildBaseline } from "../../src/baseline";
 import { buildAnchors, anchorKey, type AnchorKind } from "../../src/anchors";
 import { hashText } from "../../src/fold-store";
-import { MAX_FOLDS } from "../../src/matcher";
 
 /** End of line `n` (1-indexed) in `text` — the same "end of first line -> end of last line" CM6
  * fold-range convention src/fold-restorer.ts's `foldEffectFor` uses. */
@@ -170,23 +169,23 @@ describe("buildBaseline: T22 — a live fold narrower than its candidate by a tr
 	});
 });
 
-describe("buildBaseline: E6 cap", () => {
-	it("never adopts more than MAX_FOLDS anchors even if more blocks are live-folded", () => {
+describe("buildBaseline: no fold limit", () => {
+	it("adopts every live-folded block, past 500", () => {
 		const lines: string[] = [];
-		for (let i = 0; i < MAX_FOLDS + 20; i++) {
+		for (let i = 0; i < 620; i++) {
 			lines.push(`- [ ] Task ${i}`);
 			lines.push(`  - [ ] Sub ${i}`); // gives each top-level task a real (non-zero) fold span
 		}
 		const text = lines.join("\n") + "\n";
 		const blocks = buildAnchors(text);
 		const topTasks = blocks.filter((b) => b.anchor.kind === "task" && b.anchor.indent === 0);
-		expect(topTasks.length).toBe(MAX_FOLDS + 20);
+		expect(topTasks.length).toBe(620);
 
 		const ranges = topTasks
 			.map((block) => ({ from: lineEnd(text, block.range.startLine), to: lineEnd(text, block.range.endLine) }))
 			.sort((a, b) => a.from - b.from);
 		const state = stateWithFolds(text, ranges);
 		const baseline = buildBaseline(state, text);
-		expect(baseline.anchors.length).toBeLessThanOrEqual(MAX_FOLDS);
+		expect(baseline.anchors).toHaveLength(620);
 	});
 });

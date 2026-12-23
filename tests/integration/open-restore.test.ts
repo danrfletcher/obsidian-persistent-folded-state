@@ -115,7 +115,15 @@ async function settle(): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, 300));
 }
 
+/** For the tests that act between two of the native-restore guard's checks. Call `vi.useFakeTimers()`
+ * first: the guard's timers then fire only as this advances them, in delay order, so a busy machine
+ * cannot move a check to the other side of the test's own step. */
+async function advance(ms: number): Promise<void> {
+	await vi.advanceTimersByTimeAsync(ms);
+}
+
 afterEach(() => {
+	vi.useRealTimers();
 	document.body.replaceChildren();
 });
 
@@ -268,10 +276,11 @@ describe("open-restore via the plugin's file-open handler", () => {
 		});
 		const view = new EditorView({ state, parent: document.body });
 
+		vi.useFakeTimers();
 		openFile(app, NOTE_PATH, view);
 		// Gives restoreOnOpen's own (microtask-fast, nothing to chunk here) initial match and
 		// dispatch time to finish correctly folding "## Tuesday" before the late arrival lands.
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await advance(10);
 
 		const staleFrom = view.state.doc.line(1).to;
 		const staleTo = view.state.doc.line(2).to;
@@ -279,7 +288,7 @@ describe("open-restore via the plugin's file-open handler", () => {
 		// native restore transaction looks like to src/fold-recorder.ts.
 		view.dispatch({ effects: foldEffect.of({ from: staleFrom, to: staleTo }) });
 
-		await settle();
+		await advance(300);
 
 		// scheduleNativeRestoreGuard's next check (src/open-restore.ts) notices the live state
 		// no longer agrees with the matched set and corrects it: "## Tuesday" (lines 3-4) folded,
@@ -408,10 +417,11 @@ describe("open-restore via the plugin's file-open handler", () => {
 		});
 		const view = new EditorView({ state, parent: document.body });
 
+		vi.useFakeTimers();
 		openFile(app, NOTE_PATH, view);
 		// restoreOnOpen's own initial dispatch folds "## Tuesday" (lines 3-4) synchronously —
 		// give it a moment to settle before the user acts, same as the T1 test above.
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await advance(10);
 		expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 3, endLine: 4 }]);
 
 		// The user manually unfolds it, well inside the guard's own window — untagged, exactly
@@ -421,7 +431,7 @@ describe("open-restore via the plugin's file-open handler", () => {
 		view.dispatch({ effects: unfoldEffect.of({ from, to }) });
 		expect(liveFoldedLineRanges(view)).toEqual([]);
 
-		await settle();
+		await advance(300);
 
 		// R8's own bug re-folded this on the guard's very next check, because a target the
 		// guard had never explicitly tracked as "live, then not" was simply refolded again.
@@ -448,13 +458,14 @@ describe("open-restore via the plugin's file-open handler", () => {
 		});
 		const view = new EditorView({ state, parent: document.body });
 
+		vi.useFakeTimers();
 		openFile(app, NOTE_PATH, view);
 		// Let the initial dispatch, and the guard's first (50ms) check, both run and find
 		// nothing stale — this is the guard's one real chance to correct a late native-restore
 		// arrival (see scheduleNativeRestoreGuard's own doc comment for why the unfold side only
 		// ever acts once per open: CM6 gives no way to tell a late native restore apart from a
 		// genuine user fold of something the plugin never matched).
-		await new Promise((resolve) => setTimeout(resolve, 70));
+		await advance(70);
 		expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 3, endLine: 4 }]); // "## Tuesday" only
 
 		// The user folds "## Wednesday" (lines 1-2) — a real, legitimate fold of a block the
@@ -468,7 +479,7 @@ describe("open-restore via the plugin's file-open handler", () => {
 		]);
 
 		// Past the guard's remaining (300ms) check.
-		await new Promise((resolve) => setTimeout(resolve, 260));
+		await advance(260);
 
 		// R8's own bug unfolded this on the very next check (it wasn't "known live at open" and
 		// wasn't in the matched/protected set either) and deleted the anchor fold-recorder had
@@ -512,11 +523,12 @@ describe("open-restore via the plugin's file-open handler", () => {
 			});
 			const view = new EditorView({ state, parent: document.body });
 
+			vi.useFakeTimers();
 			openFile(app, NOTE_PATH, view);
 			// Past the 10ms check, which finds "## Tuesday" (lines 3-4) correctly live and
 			// nothing else — the guard's simple one-shot decision is already spent here,
 			// finding nothing to correct.
-			await new Promise((resolve) => setTimeout(resolve, 25));
+			await advance(25);
 			expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 3, endLine: 4 }]);
 
 			// Real Obsidian has been observed, live, replacing a pane's whole fold state well
@@ -534,7 +546,7 @@ describe("open-restore via the plugin's file-open handler", () => {
 
 			// Past the 40ms check — the correlated "target missing + new stale fold" signal
 			// (nativeChurn) corrects it even though the simple one-shot already decided.
-			await new Promise((resolve) => setTimeout(resolve, 60));
+			await advance(60);
 
 			expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 3, endLine: 4 }]);
 			const after = plugin.store.get(NOTE_PATH);
@@ -562,8 +574,9 @@ describe("open-restore via the plugin's file-open handler", () => {
 				extensions: [codeFolding(), watcher, editorInfoField.init(() => ({ file: { path: NOTE_PATH, extension: "md" } }))],
 			});
 			const view = new EditorView({ state, parent: document.body });
+			vi.useFakeTimers();
 			openFile(app, NOTE_PATH, view);
-			await new Promise((resolve) => setTimeout(resolve, 25)); // past the first check, which finds nothing to correct
+			await advance(25); // past the first check, which finds nothing to correct
 			expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 3, endLine: 4 }]);
 			const tuesday = {
 				from: view.state.doc.line(3).to,
@@ -584,7 +597,7 @@ describe("open-restore via the plugin's file-open handler", () => {
 			// The recorder has just taken the untagged unfold for the user's own: the anchor is gone.
 			expect(foldTexts(plugin)).not.toContain("tuesday");
 
-			await new Promise((resolve) => setTimeout(resolve, 60)); // past the 40 ms check
+			await advance(60); // past the 40 ms check
 
 			expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 3, endLine: 4 }]);
 			expect(foldTexts(plugin)).toEqual(["tuesday"]); // back in `folds`, and the stale one is not
@@ -597,7 +610,7 @@ describe("open-restore via the plugin's file-open handler", () => {
 			view.dispatch({ effects: unfoldEffect.of(tuesday) }); // untagged, like a gutter click
 			expect(foldTexts(plugin)).not.toContain("tuesday");
 
-			await new Promise((resolve) => setTimeout(resolve, 80)); // past both checks
+			await advance(80); // past both checks
 
 			expect(liveFoldedLineRanges(view)).toEqual([]);
 			expect(foldTexts(plugin)).toEqual([]);

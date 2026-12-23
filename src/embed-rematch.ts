@@ -27,7 +27,9 @@
  *    matcher's own chunk hook, so the matcher itself is not touched). An embed that runs out of
  *    budget gets `budgetExhausted` and no record update: its stored folds are kept as they were.
  *  - comparisons are awaited in chunks of `CHUNK_SIZE`, yielding to the host between chunks, so
- *    typing is never blocked.
+ *    typing is never blocked. A pair the matcher skips is not a comparison and is not charged to
+ *    the budget; the matcher's own pacing (`yieldForWork`) yields to the same host, also
+ *    uncharged.
  *
  * The record update (`update`) is built only from successful matches: a matched stored anchor is
  * replaced by the anchor of the block it landed on, so a second edit matches against the latest
@@ -35,8 +37,13 @@
  * block with no stored fold is never added (G16).
  */
 import type { Anchor, AnchoredBlock } from "./anchors";
-import { CHUNK_SIZE, FUZZY_THRESHOLD_LONG, FUZZY_THRESHOLD_SHORT, MAX_COMPARISONS, MAX_FOLDS, POSITIONAL_THRESHOLD, SHORT_LONG_SPLIT, matchAnchors } from "./matcher";
+import { CHUNK_SIZE, FUZZY_THRESHOLD_LONG, FUZZY_THRESHOLD_SHORT, POSITIONAL_THRESHOLD, SHORT_LONG_SPLIT, matchAnchors } from "./matcher";
 import type { MatchResult, MatcherOptions } from "./matcher";
+
+/** Stored folds placed per embed. */
+export const MAX_FOLDS = 500;
+/** Similarity comparisons per host per render pass. */
+export const MAX_COMPARISONS = 5000;
 
 /** The comparisons one host may spend in one render pass, shared by all of its embeds (E7). Also
  * runs the embeds' matching one at a time, so the amount left is read after the previous embed
@@ -195,6 +202,9 @@ export async function planEmbedRematch(input: RematchInput): Promise<RematchOutc
 			shortLongSplit: SHORT_LONG_SPLIT,
 			maxFolds,
 			...input.matcherOptions,
+			// Pacing is apart from the comparison meter below: these yields cost no budget. Without
+			// them a pass whose pairs are nearly all skipped would hardly yield at all.
+			yieldForWork: input.matcherOptions?.yieldForWork ?? (() => yieldToHost()),
 			// The matcher calls this once per `chunkSize` comparisons: with a chunk of one it is a
 			// meter that counts them exactly. Only every `chunk`-th call really yields.
 			chunkSize: 1,

@@ -22,16 +22,13 @@
  * ranges (e.g. a selection fold CM6 allows that doesn't correspond to any one foldable block) is
  * skipped rather than stored half-formed — the rest of the baseline is still adopted.
  *
- * E6: a baseline never adopts more than the PR-4 matcher's own `MAX_FOLDS` cap's worth of
- * anchors, even on a first open with an enormous number of already-folded blocks, and the lookup
- * from a live range to its matching candidate groups candidates by `startLine` up front (O(live
- * folds + candidates), never O(live folds * candidates)), so this never meaningfully blocks
- * typing (E6).
+ * Every live-folded block is adopted, however many there are. The lookup from a live range to
+ * its matching candidate groups candidates by `startLine` up front (O(live folds + candidates),
+ * never O(live folds * candidates)), so this never meaningfully blocks typing (E6).
  */
 import type { EditorState } from "@codemirror/state";
 import { buildAnchors, type Anchor } from "./anchors";
 import { hashText } from "./fold-store";
-import { MAX_FOLDS } from "./matcher";
 import { groupCandidatesByStartLine, liveFoldedLineRanges, resolveCandidateForLiveRange } from "./live-folds";
 
 export interface Baseline {
@@ -52,7 +49,6 @@ export function buildBaseline(state: EditorState, text: string): Baseline {
 
 	const anchors: Anchor[] = [];
 	for (const range of liveFolds) {
-		if (anchors.length >= MAX_FOLDS) break; // E6: respects the PR-4 cap even on first open
 		const candidate = resolveCandidateForLiveRange(state, range, candidatesByStart);
 		if (!candidate) continue; // E5: a range the PR-3 builder can't produce is skipped, not half-stored
 		anchors.push(candidate.anchor);

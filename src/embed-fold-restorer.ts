@@ -103,10 +103,10 @@ export interface EmbedFoldRestorerDeps {
 	renderDelayMs?: number;
 	/** Defaults to `EMBED_VERIFY_DELAY_MS`. */
 	verifyDelayMs?: number;
-	/** Test seam for the matcher's caps; production uses the matcher's defaults unchanged. */
+	/** Test seam for the re-match's limits; production uses src/embed-rematch.ts's unchanged. */
 	matcherOptions?: MatcherOptions;
 	/** Comparisons one host may spend per render pass, shared by all its embeds (E7). Defaults to
-	 * 5,000 (the matcher's own cap); a test lowers it. */
+	 * `MAX_COMPARISONS` (src/embed-rematch.ts); a test lowers it. */
 	hostComparisonBudget?: number;
 	/** PR-7 (G6, E6): brings the dormancy of the host's embed records up to date with its source
 	 * text; called once per host per render pass, before the embeds are read. Optional. */

@@ -7,6 +7,10 @@ import * as similarityModule from "../../src/similarity";
 import { matchAnchors } from "../../src/matcher";
 import { anchorsFrom, indexOfAnchor } from "../fixtures/matcher/build-anchors";
 
+/** These tests replace `similarity()` with fixed scores, so the matcher's exact skip (which
+ * reasons from the real text) is off. */
+const FIXED_SCORES = { skipUnreachable: false };
+
 describe("E1: identical normalized lines under one parent pair by order (C17)", () => {
 	it("only the 2nd of three duplicates folded maps to the 2nd of the new three", async () => {
 		const before = "# Section\n\t- [ ] dup\n\t- [ ] dup\n\t- [ ] dup";
@@ -117,7 +121,7 @@ describe("E2 forward direction: two candidates tied for one anchor (C19)", () =>
 		// indent from stored to stay out of tier 2 — both score identically under the mock.
 		const candidates = anchorsFrom("# A\n\t- [ ] candidate one\n# B\n\t- [ ] candidate two");
 
-		const results = await matchAnchors(stored, candidates);
+		const results = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(results[0]).toEqual({ tier: "none", reason: "ambiguous" });
 
 		vi.restoreAllMocks();
@@ -132,7 +136,7 @@ describe("E2 reverse direction: two anchors tied for one candidate (C19)", () =>
 		const stored = anchorsFrom("- [ ] first phrasing entirely\n- [ ] second phrasing entirely");
 		const candidates = anchorsFrom("# Elsewhere\n\t- [ ] the only candidate here");
 
-		const results = await matchAnchors(stored, candidates);
+		const results = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(results[0]).toEqual({ tier: "none", reason: "ambiguous" });
 		expect(results[1]).toEqual({ tier: "none", reason: "ambiguous" });
 
@@ -177,7 +181,7 @@ describe("C14/C20: the parent chain separates a text tie only when it itself dif
 		const giraffeTask = indexOfAnchor(candidates, (a) => a.kind === "task" && a.parentChain[0]?.text === "giraffe");
 		expect(candidates[tuesdayMorningTask].text).toBe(candidates[giraffeTask].text);
 
-		const results = await matchAnchors([stored], candidates);
+		const results = await matchAnchors([stored], candidates, FIXED_SCORES);
 		// "Tuesday Morning" reads far closer to the stored anchor's old parent, "Tuesday", than
 		// "Giraffe" does — the tiebreak should pick it, not leave the tie unresolved.
 		expect(results[0]).toEqual({ tier: "positional", target: tuesdayMorningTask });
@@ -200,7 +204,7 @@ describe("C14/C20: the parent chain separates a text tie only when it itself dif
 		);
 		const candidates = anchorsFrom("# Elsewhere\n\t- [ ] the shared candidate");
 
-		const results = await matchAnchors(stored, candidates);
+		const results = await matchAnchors(stored, candidates, FIXED_SCORES);
 		const target = indexOfAnchor(candidates, (a) => a.kind === "task");
 		expect(results[0]).toEqual({ tier: "positional", target }); // the stronger claimant wins
 		expect(results[1]).toEqual({ tier: "none", reason: "no-candidate" }); // nothing else left
@@ -218,7 +222,7 @@ describe("C14/C20: the parent chain separates a text tie only when it itself dif
 		const stored = anchorsFrom("- [ ] renamed task");
 		const candidates = anchorsFrom("# A\n\t- [ ] candidate one\n# B\n\t- [ ] candidate two");
 
-		const results = await matchAnchors(stored, candidates);
+		const results = await matchAnchors(stored, candidates, FIXED_SCORES);
 		expect(results[0]).toEqual({ tier: "none", reason: "ambiguous" });
 
 		vi.restoreAllMocks();
@@ -244,7 +248,7 @@ describe("Comparison memoization: a pair re-examined across deferred-acceptance 
 		const stored = anchorsFrom("# P1\n\t- [ ] t1\n# P2\n\t- [ ] t2\n# P3\n\t- [ ] t3").filter((a) => a.kind === "task");
 		const candidates = anchorsFrom("# X1\n\t- [ ] ca\n# X2\n\t- [ ] cb").filter((a) => a.kind === "task");
 
-		const results = await matchAnchors(stored, candidates);
+		const results = await matchAnchors(stored, candidates, FIXED_SCORES);
 
 		expect(results[0]).toEqual({ tier: "none", reason: "ambiguous" }); // t1: tied for ca, every pass
 		expect(results[1]).toEqual({ tier: "none", reason: "ambiguous" }); // t2: tied for ca, every pass

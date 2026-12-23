@@ -94,10 +94,10 @@ import type { StoredAnchor } from "./types";
 export interface OpenRestoreDeps {
 	store: FoldStore;
 	/** Same as `src/fold-restorer.ts`'s own `RestoreRunDeps.matcherOptions` — passed through to
-	 * `matchAnchors` verbatim except for `yieldToHost`, which this file always supplies for real
+	 * `matchAnchors` verbatim except for `yieldForWork`, which this file always supplies for real
 	 * unless a caller overrides it. */
 	matcherOptions?: MatcherOptions;
-	/** The window whose `setTimeout` backs the default `yieldToHost`. Defaults to the real
+	/** The window whose `setTimeout` backs the default `yieldForWork`. Defaults to the real
 	 * `window`. */
 	window?: Window;
 	/** Clock used for `dormantSince`/age checks. Defaults to `Date.now`. */
@@ -596,7 +596,7 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 	const candidates = buildAnchors(text);
 	const candidateAnchors = candidates.map((c) => c.anchor);
 	const win = deps.window ?? window;
-	const matcherOptions: MatcherOptions = { yieldToHost: defaultYieldToHost(win), ...deps.matcherOptions };
+	const matcherOptions: MatcherOptions = { yieldForWork: defaultYieldToHost(win), ...deps.matcherOptions };
 
 	// Same pattern as src/fold-restorer.ts's restoreSettledChange: active and still-fresh
 	// dormant anchors share one matchAnchors call so a dormant retry can never claim a
@@ -689,13 +689,15 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 		const activeFolds = refreshMatchedFolds(latest.folds, storedAnchors, matches, candidates);
 
 		let dormantList = stillDormant;
+		const missed: Anchor[] = [];
 		for (let i = 0; i < storedAnchors.length; i++) {
 			if (matches[i]?.tier !== "none") continue;
 			const key = anchorKey(storedAnchors[i]);
 			if (!activeFolds.has(key)) continue; // E3: already removed meanwhile
 			activeFolds.delete(key);
-			dormantList = addDormant(dormantList, storedAnchors[i], now);
+			missed.push(storedAnchors[i]);
 		}
+		dormantList = addDormant(dormantList, missed, now);
 
 		const actedDormantIdx = new Set<number>([...dormantPlan.toFold, ...dormantPlan.deferred].map((t) => t.anchorIndex));
 		for (let i = 0; i < dormantMatched.length; i++) {
