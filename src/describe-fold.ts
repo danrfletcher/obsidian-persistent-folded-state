@@ -16,17 +16,21 @@
  * cost of this PR landing, not something this file needs to migrate.
  */
 import type { EditorState } from "@codemirror/state";
-import { buildAnchors, type Anchor } from "./anchors";
+import { buildAnchors, type Anchor, type AnchoredBlock } from "./anchors";
 
 /** Parses `state`'s document and returns a function that describes the fold/unfold effect at a
  * range of it as a real `Anchor` (PR-3). `range.to` is CM6's own bookkeeping for where the fold
  * closes and isn't needed here — only `range.from`'s line matters. Never throws: a `range.from`
  * that doesn't land on any `buildAnchors` segment start (shouldn't happen for a real fold/unfold
  * effect, since every foldable position is itself a segment start) falls back to describing that
- * line alone as a bare, unparented "other" anchor rather than losing the record entirely. */
-export function foldDescriber(state: EditorState): (range: { from: number; to: number }) => Anchor {
+ * line alone as a bare, unparented "other" anchor rather than losing the record entirely.
+ * `blocks`, when given, is `buildAnchors` of this same document, already read by the caller. */
+export function foldDescriber(
+	state: EditorState,
+	blocks: readonly AnchoredBlock[] = buildAnchors(state.doc.toString()),
+): (range: { from: number; to: number }) => Anchor {
 	const byStartLine = new Map<number, Anchor>();
-	for (const block of buildAnchors(state.doc.toString())) byStartLine.set(block.range.startLine, block.anchor);
+	for (const block of blocks) byStartLine.set(block.range.startLine, block.anchor);
 
 	return (range) => {
 		const line = state.doc.lineAt(range.from);

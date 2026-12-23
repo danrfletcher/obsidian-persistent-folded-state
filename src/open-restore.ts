@@ -72,6 +72,7 @@
  * listed deliverables are the hash comparison, the re-match/re-apply and the native-restore
  * replacement, not wiring a second pane into the live deferred-recheck queue.
  */
+import type { NoteTrack } from "./note-track";
 import { foldEffect, unfoldEffect } from "@codemirror/language";
 import type { EditorView } from "@codemirror/view";
 import { anchorKey, buildAnchors, parseAnchor, type Anchor, type AnchoredBlock, type LineRange } from "./anchors";
@@ -94,6 +95,8 @@ import { normaliseLineEndings } from "./load-wait";
 import type { StoredAnchor } from "./types";
 
 export interface OpenRestoreDeps {
+	/** Typed edits still to be applied to the stored keys; applied before the pass reads them. */
+	noteTrack?: NoteTrack;
 	store: FoldStore;
 	/** Same as `src/fold-restorer.ts`'s own `RestoreRunDeps.matcherOptions` — passed through to
 	 * `matchAnchors` verbatim except for `yieldForWork`, which this file always supplies for real
@@ -547,6 +550,7 @@ function applyStoredFoldsVerbatim(view: EditorView, folds: readonly StoredAnchor
  * discipline as every other async restore path in this plugin.
  */
 export async function restoreOnOpen(view: EditorView, path: string, text: string, deps: OpenRestoreDeps): Promise<void> {
+	deps.noteTrack?.refresh(path);
 	const record = deps.store.get(path);
 	if (!record) return; // defensive: callers only invoke this when an entry already exists
 

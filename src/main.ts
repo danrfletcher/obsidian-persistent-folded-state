@@ -112,6 +112,10 @@
  * (src/open-wait.ts) starts a per-pane wait (src/load-wait.ts, src/load-wait-host.ts) and calls
  * `restoreOnOpen` only once the pane shows the right note with its real text. `loadWaits` holds
  * those waits; `onunload()` cancels them all.
+ *
+ * Keys follow typing: `noteTrack` (src/note-track.ts) holds the typed edits the stored keys do not
+ * know about yet. Every flush made here applies them first, and a rename or delete moves or drops
+ * them with the note.
  */
 import { Events, Plugin } from "obsidian";
 import type { TFile } from "obsidian";
@@ -122,6 +126,7 @@ import { DiagnosticLogWriter } from "./diagnostic-log-writer";
 import type { DiagnosticSink } from "./diagnostic-log";
 import { PersistentFoldedStateSettingTab } from "./settings-tab";
 import { createEditorWatcher } from "./editor-watcher";
+import { NoteTrack } from "./note-track";
 import { restoreOnOpenWhenLoaded } from "./open-wait";
 import { LoadWaitRegistry, PassGate, normaliseLineEndings } from "./load-wait";
 import { createLoadWaitIo } from "./load-wait-host";
@@ -138,6 +143,8 @@ export const SETTLED_NON_USER_CHANGE_EVENT = "settled-non-user-change";
 export default class PersistentFoldedStatePlugin extends Plugin {
 	store!: FoldStore;
 	readonly events = new Events();
+	/** Typed edits not yet applied to the stored keys. Made in `onload()`, with the store. */
+	private noteTrack: NoteTrack | null = null;
 	/** R14: shared with every `createEditorWatcher`-created `ViewPlugin` instance; set once
 	 * `onunload()` runs. See the file comment. */
 	private readonly editorWatcherDisposed = { current: false };
@@ -178,6 +185,8 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 			diagnosticLog: diagnosticSink,
 		});
 		await this.store.load();
+		const noteTrack = new NoteTrack(this.store);
+		this.noteTrack = noteTrack;
 
 		// PR-8 (G17): notices a heading renamed inside Obsidian, so the embeds that link to it
 		// follow it instead of looking retargeted. Reads the metadata cache only.
@@ -214,6 +223,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 		this.registerEditorExtension(
 			createEditorWatcher({
 				store: this.store,
+				noteTrack,
 				onSettledNonUserChange: (path, text) => this.events.trigger(SETTLED_NON_USER_CHANGE_EVENT, path, text),
 				disposed: this.editorWatcherDisposed,
 				diagnosticLog: diagnosticSink,
@@ -325,6 +335,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 		this.registerEvent(
 			this.app.vault.on("rename", (file, oldPath) => {
 				this.store.handleRename(oldPath, file.path);
+				noteTrack.rename(oldPath, file.path);
 				// PR-8 (G10): embed records follow the same rename, in their own section. A
 				// rewritten link is a migration, never a retarget, so nothing here starts a dormant clock.
 				this.store.handleEmbedRename(oldPath, file.path);
@@ -334,6 +345,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 		this.registerEvent(
 			this.app.vault.on("delete", (file) => {
 				this.store.handleDelete(file.path);
+				noteTrack.forget(file.path);
 				// PR-8 (G11): a deleted host or target takes its embed records with it.
 				this.store.handleEmbedDelete(file.path);
 				headingRenames.handleDelete(file.path);
@@ -365,6 +377,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 					// its text is not read here. The pass runs once the wait sees the real text.
 					restoreOnOpenWhenLoaded(cm, file.path, {
 						store: this.store,
+						noteTrack,
 						registry: this.loadWaits,
 						makeIo: (view) => createLoadWaitIo({ app: this.app, view }),
 						// T8: resolved fresh on every scheduleNativeRestoreGuard check, not
@@ -412,6 +425,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 	}
 
 	private flushAtOnce(): void {
+		this.noteTrack?.refreshAll(); // the saved keys must hold what was typed
 		this.store.flush().catch((err: unknown) => {
 			console.error("persistent-folded-state: flush failed", err);
 		});

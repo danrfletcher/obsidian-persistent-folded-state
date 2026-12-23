@@ -44,6 +44,7 @@ import type { FoldStore } from "./fold-store";
 import { hashText } from "./fold-store";
 import { anchorKey, parseAnchor } from "./anchors";
 import { foldDescriber } from "./describe-fold";
+import type { ReadStructure } from "./note-track";
 import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } from "./diagnostic-log";
 
 /** PR-5 (restoring folds) tags every transaction it dispatches to re-apply a fold with this
@@ -54,6 +55,11 @@ import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } 
  * tags, and nothing in this PR ever mixes a restore effect with a genuine user fold in one
  * dispatch. Exported so that future PR can dispatch with `annotations: OWN_FOLD_ANNOTATION.of(true)`. */
 export const OWN_FOLD_ANNOTATION = Annotation.define<true>();
+
+/** True for a transaction carrying the user's own fold or unfold: the only kind recorded. */
+export function hasUserFolds(tr: Transaction): boolean {
+	return !tr.annotation(OWN_FOLD_ANNOTATION) && tr.effects.some((effect) => effect.is(foldEffect) || effect.is(unfoldEffect));
+}
 
 /** Processes one transaction's fold/unfold effects for `path`, updating `store` in place. A
  * no-op — reads nothing, writes nothing — for a transaction carrying no fold/unfold effects at
@@ -68,12 +74,12 @@ export const OWN_FOLD_ANNOTATION = Annotation.define<true>();
  * anchor is never in both lists), and the stored `contentHash` carries over unchanged.
  *
  * When the transaction's unfolds leave fewer anchors stored than before it (the net of all its
- * effects), one `recorded` / `unfolded` line goes to `diagnosticLog`, after the store write. */
-export function recordFoldEffects(store: FoldStore, path: string, tr: Transaction, diagnosticLog?: DiagnosticSink): void {
-	if (tr.annotation(OWN_FOLD_ANNOTATION)) return;
-
-	const hasFoldOrUnfold = tr.effects.some((effect) => effect.is(foldEffect) || effect.is(unfoldEffect));
-	if (!hasFoldOrUnfold) return;
+ * effects), one `recorded` / `unfolded` line goes to `diagnosticLog`, after the store write.
+ *
+ * The caller brings the stored keys up to date with what was typed first (src/note-track.ts).
+ * `read` is the structure that refresh read, reused here when it is for this same document. */
+export function recordFoldEffects(store: FoldStore, path: string, tr: Transaction, diagnosticLog?: DiagnosticSink, read?: ReadStructure | null): void {
+	if (!hasUserFolds(tr)) return;
 
 	const existing = store.get(path);
 	const folds = new Map<string, StoredAnchor>();
@@ -90,7 +96,8 @@ export function recordFoldEffects(store: FoldStore, path: string, tr: Transactio
 	// fold effect in the transaction, including one that a later unfold in the same transaction
 	// undoes: the anchor is then in neither list, which is what CM6's own fold set shows too.
 	const revived = new Set<string>();
-	const describe = foldDescriber(tr.state); // one parse for every effect in the transaction
+	// One parse for every effect in the transaction.
+	const describe = foldDescriber(tr.state, read?.doc.eq(tr.state.doc) ? read.blocks : undefined);
 	for (const effect of tr.effects) {
 		if (effect.is(foldEffect)) {
 			const anchor = describe(effect.value);

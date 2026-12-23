@@ -11,6 +11,9 @@
  * folds) in the process.
  *
  * Per update, every transaction the view sees is:
+ * - if typed, joined onto the note's record of typed edits (src/note-track.ts). Stored keys are
+ *   brought up to date from it before a fold or unfold is recorded, before an outside change is
+ *   handled, when the pane moves to another note and when this instance is destroyed.
  * - checked for fold/unfold effects (src/fold-recorder.ts) and recorded against the open file's
  *   path, read once per update from Obsidian's own `editorInfoField` — not tracked separately.
  * - classified (src/transaction-classifier.ts); a "non-user" classification (a document change
@@ -116,7 +119,8 @@ import { ChangeSet } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate, type PluginValue } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
 import { classifyTransaction } from "./transaction-classifier";
-import { recordFoldEffects } from "./fold-recorder";
+import { hasUserFolds, recordFoldEffects } from "./fold-recorder";
+import { NoteTrack, type PendingEdits } from "./note-track";
 import { SettleDebouncer } from "./settle-debounce";
 import {
 	restoreSettledChange,
@@ -136,6 +140,9 @@ import type { StoredAnchor } from "./types";
 
 export interface EditorWatcherDeps {
 	store: FoldStore;
+	/** The typed edits the stored keys do not know about yet. main.ts passes the one it also
+	 * refreshes at flush and unload; omitted, this call makes its own. */
+	noteTrack?: NoteTrack;
 	/** Called once 150ms after the last non-user change in a burst settles (E9/E10). `text` is
 	 * the document text from the transaction that actually settled — "the last settled text
 	 * wins" (E9). */
@@ -197,6 +204,7 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 	 * by a later non-user change with different text, by any user edit of the text, and never
 	 * set for a wait the user's own edit ended. */
 	const releasedFor = new WeakMap<EditorView, string>();
+	const noteTrack = deps.noteTrack ?? new NoteTrack(deps.store);
 
 	/** The wait's view of the outside world for `view`: whatever `makeIo` builds, except the pane's
 	 * file path, which this file reads from the pane's own state like every other check here. */
@@ -224,6 +232,9 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 		 * always represents "the current snapshot's text -> the live document". */
 		private changesSinceSnapshot: ChangeSet | null = null;
 		private destroyed = false;
+		/** The record of the last edits typed in this pane. It names the note they were typed
+		 * in, which the pane may no longer be showing. */
+		private typedIn: PendingEdits | null = null;
 
 		constructor(view: EditorView) {
 			this.view = view;
@@ -498,12 +509,18 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 		update(update: ViewUpdate): void {
 			if (update.transactions.length === 0) return;
 			const path = activeMarkdownPath(update.view);
+			if (this.typedIn && this.typedIn.path !== path) this.refreshTyped();
 			if (!path) return;
 
 			for (const tr of update.transactions) {
 				try {
-					recordFoldEffects(deps.store, path, tr, deps.diagnosticLog);
 					const cls = classifyTransaction(tr);
+					// The typed edit joins the record before the refresh, so a transaction that
+					// both types and folds is described in `tr.state`.
+					if (cls === "user") this.typedIn = noteTrack.typed(path, tr);
+					else if (cls === "non-user") noteTrack.outsideChange(path, tr.newDoc);
+					const read = hasUserFolds(tr) ? noteTrack.refresh(path) : null;
+					recordFoldEffects(deps.store, path, tr, deps.diagnosticLog, read);
 					if (cls === "non-user") {
 						// R1: a fresh snapshot starts here — reset (not compose) so changes
 						// from *before* this settle don't leak into the next run's mapping.
@@ -539,7 +556,14 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 			}
 		}
 
+		/** Applies this pane's typed edits to the keys of the note they were typed in. */
+		private refreshTyped(): void {
+			if (this.typedIn && !deps.disposed?.current) noteTrack.refresh(this.typedIn.path);
+			this.typedIn = null;
+		}
+
 		destroy(): void {
+			this.refreshTyped(); // the pane closing, or `setState` moving it to another note
 			this.destroyed = true;
 			this.debouncer.cancel();
 			this.pendingDeferred = [];

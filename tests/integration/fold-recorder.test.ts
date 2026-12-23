@@ -269,8 +269,8 @@ describe("fold recorder integration (real EditorState/EditorView over the fixtur
 			view.dispatch({ effects: [foldEffect.of({ from: taskFrom, to: taskFrom + 1 })] });
 			expect(store.get(NOTE_PATH)?.folds).toHaveLength(2);
 
-			// Rewrite the folded heading's own text while it's folded (e.g. the user typing in
-			// it, or an external agent rewriting "## Tuesday" -> "## Tuesday v2") — no fold or
+			// Rewrite the folded heading's own text while it's folded (the user typing in
+			// it, making it "## Tuesday v2") — no fold or
 			// unfold effect in this transaction, so the stored record isn't touched by it. The
 			// edit is an insertion at the line's end rather than a replace of the fold's own
 			// anchor span: CM6 itself drops a fold whose exact range was replaced outright
@@ -278,7 +278,7 @@ describe("fold recorder integration (real EditorState/EditorView over the fixtur
 			// case from the one R4 is about (the fold's range survives; only the line's text
 			// changed), so this is the faithful way to reproduce it.
 			const headingLine = view.state.doc.line(LINES.heading);
-			view.dispatch({ changes: { from: headingLine.to, to: headingLine.to, insert: " v2" } });
+			view.dispatch({ changes: { from: headingLine.to, to: headingLine.to, insert: " v2" }, userEvent: "input.type" });
 
 			// Both live CM6 fold ranges survive the text edit untouched (still the same mapped
 			// positions); unfold the one whose own text drifted (position order puts the
@@ -291,18 +291,11 @@ describe("fold recorder integration (real EditorState/EditorView over the fixtur
 			view.dispatch({ effects: [unfoldEffect.of(liveFolded[0])] });
 
 			// R4: the *other* stored fold — never touched by this transaction at all — must
-			// survive. This is the actual guarantee R4 restores: handling one fold/unfold never
-			// rewrites (and so never erases) anything the transaction's own effects didn't
-			// mention. Whether the drifted entry itself is also removed is a separate, known
-			// limitation: once a folded block's own text changes in an earlier, untouched
-			// transaction, the recorder (which matches by structural identity, not by CM6's
-			// live decoration position) can no longer recognise a later unfold at that position
-			// as targeting the same stored anchor — reconciling identity across a text edit is
-			// the matcher's job (PR-4's fuzzy tiers), not the recorder's; the stale entry is
-			// simply left for the next restore to resolve, the same as any other anchor whose
-			// text has drifted since it was last recorded.
+			// survive: handling one fold/unfold never rewrites (and so never erases) anything the
+			// transaction's own effects didn't mention. The renamed heading's own entry was brought
+			// up to date with the typing first, so the unfold removes it.
 			const remaining = store.get(NOTE_PATH)?.folds ?? [];
-			expect(remaining.some((entry) => (entry as { kind: string }).kind === "task")).toBe(true);
+			expect(remaining.map((entry) => (entry as { kind: string }).kind)).toEqual(["task"]);
 		});
 	});
 
