@@ -1,9 +1,9 @@
 /**
- * The embed restore's diagnostic log lines (ticket warkworth-46, PR-1, GP6, F4): an `embed` line
- * is logged only when a pass changes an embed's stored record, its `path` is the host's, and it
- * carries counts only. Same rig as embed-source-edit.test.ts: a real restorer and recorder over
- * the mocked Obsidian app, with the log sink either collecting entries or going through the real
- * writer into the fake in-memory adapter.
+ * The embeds' diagnostic log lines (ticket warkworth-46, PR-1, GP6, F4): an `embed` line is logged
+ * only when a pass changes an embed's stored record or an unfold click lowers its fold count, its
+ * `path` is the host's, and it carries counts only. Same rig as embed-source-edit.test.ts: a real
+ * restorer and recorder over the mocked Obsidian app, with the log sink either collecting entries
+ * or going through the real writer into the fake in-memory adapter.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EmbedFoldRestorer } from "../../src/embed-fold-restorer";
@@ -63,6 +63,74 @@ function editSource(r: Rig, host: RenderedHost, text: string): void {
 	r.w.addNote(SOURCE, text);
 	for (const embed of host.embeds) if ((embed.getAttribute("src") ?? "").startsWith(SOURCE.replace(/\.md$/, ""))) r.w.rerender(embed, host.path);
 }
+
+describe.each(MODES)("%s host: an unfold click in an embed is logged", (mode) => {
+	/** A recorder with a sink through the real writer, and no restorer. */
+	function recording() {
+		const adapter = new MemoryAdapter();
+		const writer = new DiagnosticLogWriter(adapter, "plugin-dir", { now: () => new Date("2026-10-28T10:00:00.000Z") });
+		const w = new World({ diagnosticLog: (e) => writer.log(e) });
+		w.addNote(SOURCE, SOURCE_TEXT);
+		w.addNote(LESSONS_NOTE, LESSONS_TEXT);
+		const host = w.addHost(ROCKETSHIP, mode, HOST_TEXT);
+		const lessons = host.embeds[1];
+		const click = async (text: string): Promise<void> => {
+			w.realClick(arrowFor(lessons, text));
+			await w.settle();
+		};
+		const raw = async (): Promise<string> => {
+			await writer.drain();
+			return adapter.files.get("plugin-dir/diagnostic-log.jsonl") ?? "";
+		};
+		return { w, lessons, click, raw };
+	}
+
+	afterEach(() => {
+		document.body.replaceChildren();
+	});
+
+	it("a fold writes nothing; the unfold writes one `embed` / `unfolded` line under the host's path", async () => {
+		const { w, click, raw } = recording();
+		await click("Lesson 1");
+		await click("Lesson 2");
+		expect(await raw()).toBe("");
+
+		await click("Lesson 1");
+
+		const lines = logLines(await raw());
+		expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([
+			{
+				t: "2026-10-28T10:00:00.000Z",
+				path: ROCKETSHIP,
+				pass: "embed",
+				editorLen: HOST_TEXT.length,
+				diskLen: -1,
+				foldsBefore: 2,
+				dormantBefore: 0,
+				foldsAfter: 1,
+				dormantAfter: 0,
+				outcome: "unfolded",
+			},
+		]);
+		expect(lines[0]).not.toMatch(/lesson|arrays|maps/i);
+		w.recorder.dispose();
+	});
+
+	it("an unfold of a block with no stored entry, and a fold that collapses duplicate entries, write nothing", async () => {
+		const { w, lessons, click, raw } = recording();
+		await click("Lesson 1");
+		w.renderToggle(arrowFor(lessons, "Lesson 3"), true);
+		await click("Lesson 3");
+		const record = w.store.embedRecords()[0];
+		w.store.setEmbed({ ...record, folds: [record.folds[0], record.folds[0]] });
+
+		await click("Lesson 2");
+
+		expect(w.store.embedRecords()[0].folds).toHaveLength(2);
+		expect(await raw()).toBe("");
+		w.recorder.dispose();
+	});
+});
 
 describe.each(MODES)("%s host: the embed restore logs only when it changes stored data", (mode) => {
 	it("opening and re-rendering an embed whose slice is unchanged logs nothing", async () => {

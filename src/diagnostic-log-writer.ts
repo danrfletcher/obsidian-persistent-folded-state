@@ -14,7 +14,7 @@
  * Every writer for the same adapter and file shares one chain (`chainFor`). A plugin disabled and
  * re-enabled makes a new writer while the old one may still have lines queued; the new writer's
  * first write waits behind them, so it loads the file only after they have landed and its line
- * count is right (the 1,000-line cap holds across a re-enable).
+ * count is right (the 3,000-line cap holds across a re-enable).
  *
  * The cap counts physical lines and never parses them, so a corrupt or truncated line is kept and
  * copied as it is. The file is read once (to count its lines and trim an over-cap file) and then
@@ -45,7 +45,7 @@ export interface DiagnosticLogWriterOptions {
 	now?: () => Date;
 	/** Where the one-time failure report goes. Defaults to `console.warn`. */
 	warn?: (message: string, err: unknown) => void;
-	/** Line cap. Defaults to 1,000; only a test passes another. */
+	/** Line cap. Defaults to 3,000; only a test passes another. */
 	maxLines?: number;
 	/** The longest `readAll` waits for queued writes before reading the file as it is. Defaults
 	 * to `READ_WAIT_MS`; only a test passes another. */

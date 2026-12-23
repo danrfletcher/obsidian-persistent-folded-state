@@ -44,6 +44,7 @@ import type { FoldStore } from "./fold-store";
 import { hashText } from "./fold-store";
 import { anchorKey, parseAnchor } from "./anchors";
 import { describeFold } from "./describe-fold";
+import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } from "./diagnostic-log";
 
 /** PR-5 (restoring folds) tags every transaction it dispatches to re-apply a fold with this
  * annotation (see src/fold-restorer.ts), so this recorder never mistakes that re-apply for a
@@ -64,8 +65,11 @@ export const OWN_FOLD_ANNOTATION = Annotation.define<true>();
  * carry over and is dropped here, the same as the store's own load-time sanitiser already does.
  *
  * Warkworth-46 PR-4 (E15): a recorded fold also removes its anchor's key from `dormant` (so one
- * anchor is never in both lists), and the stored `contentHash` carries over unchanged. */
-export function recordFoldEffects(store: FoldStore, path: string, tr: Transaction): void {
+ * anchor is never in both lists), and the stored `contentHash` carries over unchanged.
+ *
+ * When the transaction's unfolds leave fewer anchors stored than before it (the net of all its
+ * effects), one `recorded` / `unfolded` line goes to `diagnosticLog`, after the store write. */
+export function recordFoldEffects(store: FoldStore, path: string, tr: Transaction, diagnosticLog?: DiagnosticSink): void {
 	if (tr.annotation(OWN_FOLD_ANNOTATION)) return;
 
 	const hasFoldOrUnfold = tr.effects.some((effect) => effect.is(foldEffect) || effect.is(unfoldEffect));
@@ -77,6 +81,10 @@ export function recordFoldEffects(store: FoldStore, path: string, tr: Transactio
 		const anchor = parseAnchor(raw);
 		if (anchor) folds.set(anchorKey(anchor), raw);
 	}
+
+	// Counted after keying, so old entries that share a key and collapse into one are not taken
+	// for an unfold.
+	const keyedBefore = folds.size;
 
 	// E15: a fold makes its anchor active, so any set-aside copy of it goes. Collected over every
 	// fold effect in the transaction, including one that a later unfold in the same transaction
@@ -111,4 +119,18 @@ export function recordFoldEffects(store: FoldStore, path: string, tr: Transactio
 		folds: Array.from(folds.values()),
 		dormant,
 	});
+
+	if (folds.size < keyedBefore) {
+		reportDiagnostic(
+			diagnosticLog,
+			diagnosticEntry({
+				path,
+				pass: "recorded",
+				outcome: "unfolded",
+				editorLen: tr.state.doc.length,
+				before: recordCounts(existing),
+				after: recordCounts(store.get(path)),
+			}),
+		);
+	}
 }

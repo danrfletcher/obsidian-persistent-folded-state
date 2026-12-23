@@ -1,7 +1,7 @@
 /**
  * Warkworth-46 PR-1: the pure half of the diagnostic log. No mocks: every test calls the real
  * builders with explicit inputs. Covers the line shape (GP6), the enums, the keys-only rule (F4),
- * the 1,000-line cap (E16) and escaping.
+ * the 3,000-line cap (E16) and escaping.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -79,8 +79,8 @@ describe("buildLogLine: shape (GP6)", () => {
 });
 
 describe("buildLogLine: enums", () => {
-	it("accepts exactly the six passes and the seven outcomes", () => {
-		expect([...DIAGNOSTIC_PASSES]).toEqual(["open", "settled", "baseline", "native-guard", "embed", "load-cleanup"]);
+	it("accepts exactly the nine passes and the nine outcomes", () => {
+		expect([...DIAGNOSTIC_PASSES]).toEqual(["open", "settled", "baseline", "native-guard", "embed", "load-cleanup", "recorded", "mode-switch", "vault"]);
 		expect([...DIAGNOSTIC_OUTCOMES]).toEqual([
 			"applied",
 			"rematched",
@@ -89,6 +89,8 @@ describe("buildLogLine: enums", () => {
 			"gave-up",
 			"read-failed",
 			"cleaned",
+			"unfolded",
+			"removed",
 		]);
 		for (const pass of DIAGNOSTIC_PASSES) expect(buildLogLine(entry({ pass }), T)).not.toBeNull();
 		for (const outcome of DIAGNOSTIC_OUTCOMES) expect(buildLogLine(entry({ outcome }), T)).not.toBeNull();
@@ -203,15 +205,15 @@ describe("the cap (F4, E16)", () => {
 	const NEW = '{"new":true}';
 
 	it(`the cap is ${DIAGNOSTIC_LOG_MAX_LINES} lines`, () => {
-		expect(DIAGNOSTIC_LOG_MAX_LINES).toBe(1000);
+		expect(DIAGNOSTIC_LOG_MAX_LINES).toBe(3000);
 	});
 
 	it.each([
 		{ existing: 0, expectedLen: 1, firstDropped: false },
 		{ existing: 1, expectedLen: 2, firstDropped: false },
-		{ existing: 999, expectedLen: 1000, firstDropped: false },
-		{ existing: 1000, expectedLen: 1000, firstDropped: true },
-		{ existing: 1500, expectedLen: 1000, firstDropped: true },
+		{ existing: 2999, expectedLen: 3000, firstDropped: false },
+		{ existing: 3000, expectedLen: 3000, firstDropped: true },
+		{ existing: 4500, expectedLen: 3000, firstDropped: true },
 	])("appending one line to $existing lines leaves $expectedLen, newest last, oldest dropped first", ({ existing, expectedLen, firstDropped }) => {
 		const text = lines(existing).map((l) => `${l}\n`).join("");
 		const out = logLines(appendLogLine(text, NEW));
@@ -225,16 +227,16 @@ describe("the cap (F4, E16)", () => {
 		}
 	});
 
-	it("an over-cap file on load is trimmed to the newest 1,000 lines", () => {
-		const text = lines(1500).map((l) => `${l}\n`).join("");
+	it("an over-cap file on load is trimmed to the newest 3,000 lines", () => {
+		const text = lines(4500).map((l) => `${l}\n`).join("");
 		const trimmed = logLines(trimLogText(text));
-		expect(trimmed).toHaveLength(1000);
-		expect(trimmed[0]).toBe('{"n":500}');
-		expect(trimmed[999]).toBe('{"n":1499}');
+		expect(trimmed).toHaveLength(3000);
+		expect(trimmed[0]).toBe('{"n":1500}');
+		expect(trimmed[2999]).toBe('{"n":4499}');
 	});
 
 	it("a file within the cap is returned as it is, so it is never rewritten", () => {
-		const text = lines(1000).map((l) => `${l}\n`).join("");
+		const text = lines(3000).map((l) => `${l}\n`).join("");
 		expect(trimLogText(text)).toBe(text);
 		expect(trimLogText("")).toBe("");
 		expect(trimLogText("no newline")).toBe("no newline");

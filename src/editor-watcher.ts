@@ -165,7 +165,8 @@ export interface EditorWatcherDeps {
 	 * ordinary single-pane CM6 reconfigure (T20) that must NOT suppress this recheck. */
 	disposed?: { current: boolean };
 	/** Warkworth-46 PR-1 (GP6): passed through to `restoreSettledChange`, which logs a `settled`
-	 * line whenever its pass changes stored data. Optional. */
+	 * line whenever its pass changes stored data, and to `recordFoldEffects`, which logs a
+	 * `recorded` line for an unfold that lowers the stored count. Optional. */
 	diagnosticLog?: DiagnosticSink;
 	/** Warkworth-46 PR-3: the shared wait/guard (src/load-wait.ts) for the settled-change pass and
 	 * the first-open baseline. `gate` holds the passes that had to wait, keyed by the pane's
@@ -501,7 +502,7 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 
 			for (const tr of update.transactions) {
 				try {
-					recordFoldEffects(deps.store, path, tr);
+					recordFoldEffects(deps.store, path, tr, deps.diagnosticLog);
 					const cls = classifyTransaction(tr);
 					if (cls === "non-user") {
 						// R1: a fresh snapshot starts here — reset (not compose) so changes

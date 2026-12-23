@@ -87,7 +87,7 @@ import {
 	splitDormantResults,
 	survivorsStillDormant,
 } from "./dormant";
-import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } from "./diagnostic-log";
+import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink, type RecordCounts } from "./diagnostic-log";
 import { normaliseLineEndings } from "./load-wait";
 import type { StoredAnchor } from "./types";
 
@@ -365,7 +365,9 @@ function rangeKey(r: LineRange): string {
  * Warkworth-46 PR-3: this is only ever started by `restoreOnOpen`, which the open pass runs after
  * the shared wait (src/load-wait.ts) has ended with the pane holding the note's real text, so
  * `delaysMs` is timed from the end of that wait, not from `file-open`. Every check then skips if the
- * pane it resolves to shows other text (`onTextMismatch` tells the caller, which logs it once). */
+ * pane it resolves to shows other text (`onTextMismatch` tells the caller, which logs it once).
+ * `onStoreChange` hears of every check that puts stored folds back (`applied`) or deletes them
+ * (`cleaned`). */
 function scheduleNativeRestoreGuard(
 	view: EditorView,
 	expectedText: string,
@@ -380,6 +382,7 @@ function scheduleNativeRestoreGuard(
 	onLayoutReady?: (cb: () => void) => void,
 	delaysMs: readonly number[] = NATIVE_RESTORE_GUARD_DELAYS_MS,
 	onTextMismatch?: (editorLen: number) => void,
+	onStoreChange?: (outcome: "applied" | "cleaned", editorLen: number, before: RecordCounts, after: RecordCounts) => void,
 ): void {
 	// Fold side: seeded with every target the preceding dispatch already left live on `view`
 	// itself (the usual case) — a target that later drops out of "live" after having been seen
@@ -479,8 +482,16 @@ function scheduleNativeRestoreGuard(
 		// T1: only on the churn correction, where a target that was live has just been unfolded
 		// by native restore and recorded as a user unfold; an ordinary first-time fold of a
 		// target already has its anchor stored, so nothing is written for it.
-		if (nativeChurn) restoreRefoldedAnchors(store, path, candidates, toFold);
-		if (toUnfold.length > 0) cleanupSpuriousNativeFolds(store, path, candidates, toUnfold);
+		if (nativeChurn) reportCountChange("applied", liveText.length, () => restoreRefoldedAnchors(store, path, candidates, toFold));
+		if (toUnfold.length > 0) reportCountChange("cleaned", liveText.length, () => cleanupSpuriousNativeFolds(store, path, candidates, toUnfold));
+	};
+	// Runs one store correction and reports it only if it moved the stored fold count the way its
+	// outcome says: up for `applied`, down for `cleaned`.
+	const reportCountChange = (outcome: "applied" | "cleaned", editorLen: number, correct: () => void): void => {
+		const before = recordCounts(store.get(path));
+		correct();
+		const after = recordCounts(store.get(path));
+		if (outcome === "applied" ? after.folds > before.folds : after.folds < before.folds) onStoreChange?.(outcome, editorLen, before, after);
 	};
 	for (const delay of delaysMs) {
 		win.setTimeout(check, delay);
@@ -548,6 +559,11 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 			diagnosticEntry({ path, pass: "native-guard", outcome: "waiting", editorLen, diskLen: deps.diskLen, before: counts, after: counts }),
 		);
 	};
+	const logNativeGuardChange = (outcome: "applied" | "cleaned", editorLen: number, was: RecordCounts, now: RecordCounts): void =>
+		reportDiagnostic(
+			deps.diagnosticLog,
+			diagnosticEntry({ path, pass: "native-guard", outcome, editorLen, diskLen: deps.diskLen, before: was, after: now }),
+		);
 	if (!needsRematchOnOpen(record.contentHash, currentHash)) {
 		applyStoredFoldsVerbatim(view, record.folds);
 		logPass("applied");
@@ -588,6 +604,7 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 			deps.onLayoutReady,
 			deps.guardDelaysMs,
 			logNativeGuardSkip,
+			logNativeGuardChange,
 		);
 		logPass("rematched");
 		return;
@@ -679,6 +696,7 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 		deps.onLayoutReady,
 		deps.guardDelaysMs,
 		logNativeGuardSkip,
+		logNativeGuardChange,
 	);
 
 	// Bookkeeping delta against a fresh store read (E3) — same discipline as restoreSettledChange.

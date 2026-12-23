@@ -100,11 +100,12 @@
  * here writes to a note, and none of it goes through the dormancy tracker.
  *
  * Warkworth-46 PR-1 (GP6, F4, F6): an always-on diagnostic log. `DiagnosticLogWriter`
- * (src/diagnostic-log-writer.ts) appends one JSON line per logged restore pass to
+ * (src/diagnostic-log-writer.ts) appends one JSON line per logged restore pass or drop in stored
+ * folds to
  * `diagnostic-log.jsonl` in this plugin's own folder, through the vault adapter, and the one new
  * command, "Copy diagnostic log", copies it. `restoreOnOpen`, `restoreSettledChange` (through the
- * editor watcher) and the embed restorer each get the writer's `log` as an optional sink; none
- * waits on it. No setting turns it off and no other UI is added.
+ * editor watcher), the store, the recorders and the embed restorer each get the writer's `log` as
+ * an optional sink; none waits on it. No setting turns it off and no other UI is added.
  *
  * Warkworth-46 PR-2 (E1, E4, E5, E10-E13, E17): the `file-open` handler below no longer reads the
  * pane's text itself (it is still empty at that moment on a fresh pane). `restoreOnOpenWhenLoaded`
@@ -280,6 +281,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 			readNote,
 			resolveLink,
 			positionOf,
+			diagnosticLog: diagnosticSink,
 		});
 		this.embedRecorder = recorder;
 		recorder.attach(document);

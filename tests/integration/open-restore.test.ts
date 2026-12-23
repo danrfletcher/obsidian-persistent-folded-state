@@ -582,8 +582,19 @@ describe("open-restore via the plugin's file-open handler", () => {
 				from: view.state.doc.line(3).to,
 				to: view.state.doc.line(4).to,
 			};
-			return { plugin, view, tuesday };
+			return { app, plugin, view, tuesday };
 		}
+
+		/** The guard's own `applied` / `cleaned` lines in the plugin's log, oldest first. */
+		const guardLines = async (app: App, plugin: PersistentFoldedStatePlugin): Promise<Record<string, unknown>[]> => {
+			await plugin.diagnosticLog?.drain();
+			const raw = (app.vault as unknown as MockVault).adapter.files.get(".obsidian/plugins/persistent-folded-state/diagnostic-log.jsonl") ?? "";
+			return raw
+				.split("\n")
+				.filter((l) => l !== "")
+				.map((l) => JSON.parse(l) as Record<string, unknown>)
+				.filter((l) => l.pass === "native-guard" && (l.outcome === "applied" || l.outcome === "cleaned"));
+		};
 
 		const foldTexts = (plugin: PersistentFoldedStatePlugin): string[] =>
 			((plugin.store.get(NOTE_PATH)?.folds ?? []) as unknown as { text: string }[]).map((f) => f.text);
@@ -606,7 +617,7 @@ describe("open-restore via the plugin's file-open handler", () => {
 		}, 10000);
 
 		it("a plain user unfold of the target (no stale fold, so no churn) is neither refolded nor put back in the store", async () => {
-			const { plugin, view, tuesday } = await openGuarded();
+			const { app, plugin, view, tuesday } = await openGuarded();
 			view.dispatch({ effects: unfoldEffect.of(tuesday) }); // untagged, like a gutter click
 			expect(foldTexts(plugin)).not.toContain("tuesday");
 
@@ -614,6 +625,22 @@ describe("open-restore via the plugin's file-open handler", () => {
 
 			expect(liveFoldedLineRanges(view)).toEqual([]);
 			expect(foldTexts(plugin)).toEqual([]);
+			expect(await guardLines(app, plugin)).toEqual([]); // the guard changed no count
+		}, 10000);
+
+		it("a native restore (unfold all, then fold) logs `applied` for the anchor put back, then `cleaned` for the stale one", async () => {
+			const { app, plugin, view, tuesday } = await openGuarded();
+			view.dispatch({ effects: unfoldEffect.of(tuesday) });
+			view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(2).to }) });
+
+			await advance(60); // past the 40 ms check
+
+			expect(foldTexts(plugin)).toEqual(["tuesday"]);
+			const common = { path: NOTE_PATH, pass: "native-guard", editorLen: TEXT_V3.length, diskLen: TEXT_V3.length, dormantBefore: 0, dormantAfter: 0 };
+			expect(await guardLines(app, plugin)).toMatchObject([
+				{ ...common, outcome: "applied", foldsBefore: 1, foldsAfter: 2 },
+				{ ...common, outcome: "cleaned", foldsBefore: 2, foldsAfter: 1 },
+			]);
 		}, 10000);
 	});
 
@@ -1356,7 +1383,8 @@ describe("open-restore waits for the real text (warkworth-46 PR-2)", () => {
 		await pause(60);
 
 		expect(foldTransactions()).toBe(0);
-		expect(outcomes(await logOf(plugin, vault))).toEqual(["waiting", "read-failed"]);
+		// The delete itself drops the note's stored folds, which is its own `removed` line.
+		expect(outcomes(await logOf(plugin, vault))).toEqual(["waiting", "removed", "read-failed"]);
 	});
 
 	it("E12: a note renamed away mid-wait ends the wait as read-failed too", async () => {
