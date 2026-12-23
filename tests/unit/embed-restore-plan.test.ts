@@ -136,9 +136,9 @@ describe("ambiguous or unconfident matches fold nothing (rule 4)", () => {
 		});
 	});
 
-	it("a capped or below-threshold result adds nothing either", () => {
+	it("a below-threshold or no-candidate result adds nothing either", () => {
 		const matches: MatchResult[] = [
-			{ tier: "none", reason: "capped" },
+			{ tier: "none", reason: "below-threshold" },
 			{ tier: "none", reason: "no-candidate" },
 		];
 		expect(resolvedBlocks(matches, CANDIDATES).size).toBe(0);

@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAnchors, parseAnchor } from "../../src/anchors";
-import { planEmbedRematch, HostComparisonBudget } from "../../src/embed-rematch";
+import { planEmbedRematch } from "../../src/embed-rematch";
 import type { EmbedFoldRestorer } from "../../src/embed-fold-restorer";
 import { sliceEmbed } from "../../src/embed-slice";
 import { SOURCE, World, arrowFor, ownArrows } from "../fixtures/embed-recording-world";
@@ -93,7 +93,6 @@ describe("the fixtures are the rename and nothing else", () => {
 			storedHash: sliceEmbed(BEFORE, "^0169a6")?.hash,
 			sliceHash: sliceEmbed(AFTER, "^0169a6")?.hash ?? "",
 			candidates: buildAnchors(sliceEmbed(AFTER, "^0169a6")?.text ?? ""),
-			budget: new HostComparisonBudget(),
 			yieldToHost: () => undefined,
 		});
 		// The renamed line keeps its sibling index and indent, so the matcher finds it at the

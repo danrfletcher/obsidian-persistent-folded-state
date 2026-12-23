@@ -27,14 +27,16 @@
  *  4. The record's folds are placed on the slice text only (src/embed-rematch.ts, PR-6): the
  *     same slice as the record's hash re-applies the stored set without the matcher (G4); a
  *     changed slice (an agent, sync or `git pull` rewrote the source, or Dan edited it, G3) is
- *     re-matched with `buildAnchors` and `matchAnchors` unchanged, within 500 folds per embed
- *     and 5,000 comparisons per host per render pass, in yielded chunks (E7).
+ *     re-matched with `buildAnchors` and `matchAnchors` unchanged, every stored fold, yielding
+ *     to the host as it goes. The embeds of one host match one at a time. A pass that a newer
+ *     render has replaced (or whose embed left the page, or a disposed restorer) stops at its
+ *     next yield, or before it starts matching, and writes and clicks nothing.
  *     `planEmbedRestore` then compares the result with what the embed's arrows show: stored
  *     folds Obsidian did not restore are applied, strays are unfolded (E4).
  *  5. After a successful re-match of a changed slice the record's anchors and content hash are
  *     brought up to date, so a second edit matches against the latest state. An embed whose
- *     slice is empty, whose target block is gone, or that ran out of budget keeps its record as
- *     it was (dormancy is PR-7's).
+ *     slice is empty or whose target block is gone keeps its record as it was (dormancy is
+ *     PR-7's).
  *  6. The changes are made by clicking the embed's own arrows, the hook the probe proved.
  *
  * Restore never records: the toggles it makes are scripted clicks (untrusted, with no pointer
@@ -60,7 +62,7 @@ import { detectEmbedHost } from "./embed-host";
 import type { EmbedHost } from "./embed-host";
 import { parseEmbedLinktext } from "./embed-key";
 import { EMBED_RENDER_SETTLE_MS, EmbedRenderCoalescer } from "./embed-render-coalescer";
-import { HostComparisonBudget } from "./embed-rematch";
+import { HostMatchQueue } from "./embed-rematch";
 import { planEmbedRestore } from "./embed-restore-plan";
 import type { LiveArrow } from "./embed-restore-plan";
 import type { MatcherOptions } from "./matcher";
@@ -103,11 +105,8 @@ export interface EmbedFoldRestorerDeps {
 	renderDelayMs?: number;
 	/** Defaults to `EMBED_VERIFY_DELAY_MS`. */
 	verifyDelayMs?: number;
-	/** Test seam for the re-match's limits; production uses src/embed-rematch.ts's unchanged. */
+	/** Test seam for the re-match's thresholds and pacing; production uses the matcher's own. */
 	matcherOptions?: MatcherOptions;
-	/** Comparisons one host may spend per render pass, shared by all its embeds (E7). Defaults to
-	 * `MAX_COMPARISONS` (src/embed-rematch.ts); a test lowers it. */
-	hostComparisonBudget?: number;
 	/** PR-7 (G6, E6): brings the dormancy of the host's embed records up to date with its source
 	 * text; called once per host per render pass, before the embeds are read. Optional. */
 	dormancy?: { reconcileHost(hostPath: string, hostText: string): Promise<{ deferred: number } | void> };
@@ -135,6 +134,10 @@ const MAX_UNLOADED_RECHECKS = Math.ceil(LOAD_WAIT_GIVE_UP_MS / (HEADING_RENAME_G
 /** The window an element lives in (a pop-out window has its own `MutationObserver`). */
 type PopoutWindow = Window & { MutationObserver: typeof MutationObserver };
 
+/** Thrown from inside a match to end a pass that is no longer wanted. A normal end, not an
+ * error. */
+class PassStopped extends Error {}
+
 function isElement(node: unknown): node is Element {
 	return typeof node === "object" && node !== null && (node as { nodeType?: unknown }).nodeType === 1;
 }
@@ -161,13 +164,11 @@ export class EmbedFoldRestorer {
 	private readonly verifier: EmbedRenderCoalescer<Element, number>;
 	private readonly generations = new WeakMap<Element, number>();
 	private readonly inFlight = new Set<Promise<void>>();
-	/** One comparison budget per host path, for the render burst in progress (E7). A host's budget
-	 * is dropped once that host is quiet (no pass running for one of its embeds and no render
-	 * window open on one), so the next render of it starts a new burst with a full budget, however
-	 * busy other hosts are (PR-6 R7). */
-	private readonly budgets = new Map<string, HostComparisonBudget>();
+	/** One match queue per host path, for the render burst in progress. Dropped once that host is
+	 * quiet (no pass running for one of its embeds and no render window open on one). */
+	private readonly queues = new Map<string, HostMatchQueue>();
 	/** The dormancy reconcile of each host in the burst in progress (PR-7), with the host text it
-	 * was made for; dropped with `budgets`, and made again when the text has changed (PR-7 R6). */
+	 * was made for; dropped with `queues`, and made again when the text has changed (PR-7 R6). */
 	private readonly reconciled = new Map<string, { text: string; done: Promise<void> }>();
 	/** How many passes are running for each host path. */
 	private readonly hostPasses = new Map<string, number>();
@@ -218,7 +219,7 @@ export class EmbedFoldRestorer {
 		this.observers.clear();
 		this.renders.cancelAll();
 		this.verifier.cancelAll();
-		this.budgets.clear();
+		this.queues.clear();
 		this.reconciled.clear();
 		for (const timer of this.rechecks.values()) window.clearTimeout(timer);
 		this.rechecks.clear();
@@ -301,12 +302,12 @@ export class EmbedFoldRestorer {
 		}
 	}
 
-	/** Drops `hostPath`'s budget and reconcile once none of its embeds has a pass running or a
+	/** Drops `hostPath`'s queue and reconcile once none of its embeds has a pass running or a
 	 * render window open. */
 	private releaseHostIfQuiet(hostPath: string): void {
 		if ((this.hostPasses.get(hostPath) ?? 0) > 0) return;
 		if (this.renders.hasWhere((el) => this.hostPathOf(el) === hostPath)) return;
-		this.budgets.delete(hostPath);
+		this.queues.delete(hostPath);
 		this.reconciled.delete(hostPath);
 	}
 
@@ -318,6 +319,7 @@ export class EmbedFoldRestorer {
 		this.generations.set(el, generation);
 		const task: Promise<void> = this.restore(el, generation)
 			.catch((err: unknown) => {
+				if (err instanceof PassStopped) return;
 				console.error("persistent-folded-state: embed restore failed", err);
 			})
 			.then(() => {
@@ -337,7 +339,7 @@ export class EmbedFoldRestorer {
 		this.inFlight.add(task);
 	}
 
-	/** Reconciles the host's embed records once per render burst (dropped with the budgets), and
+	/** Reconciles the host's embed records once per render burst (dropped with the queues), and
 	 * again when the host text is no longer the text the earlier reconcile was made for: a record
 	 * revived or stamped by that edit must be seen before its embed is restored (PR-7 R6). A
 	 * failure is logged and leaves every record as it was. */
@@ -398,13 +400,13 @@ export class EmbedFoldRestorer {
 		this.rechecks.set(hostPath, timer);
 	}
 
-	private budgetFor(hostPath: string): HostComparisonBudget {
-		let budget = this.budgets.get(hostPath);
-		if (budget === undefined) {
-			budget = new HostComparisonBudget(this.deps.hostComparisonBudget);
-			this.budgets.set(hostPath, budget);
+	private queueFor(hostPath: string): HostMatchQueue {
+		let queue = this.queues.get(hostPath);
+		if (queue === undefined) {
+			queue = new HostMatchQueue();
+			this.queues.set(hostPath, queue);
 		}
-		return budget;
+		return queue;
 	}
 
 	private stale(el: Element, generation: number): boolean {
@@ -478,18 +480,20 @@ export class EmbedFoldRestorer {
 
 			// The same builder and matcher a note's folds use, over the slice text alone (G3). The
 			// dormant anchors (PR-7, G14) are retried in the same matcher call, on every settled
-			// render of this embed (E5), sharing the host's comparison budget (E7).
+			// render of this embed (E5).
 			// Always built, even with nothing stored: the arrows are paired with blocks through it,
 			// and an arrow that cannot be paired is left alone (PR-5 R2), so an embed with no state
 			// can still have Obsidian's own folds on paired arrows undone.
 			const candidates: AnchoredBlock[] = buildAnchors(resolved.sliceText);
-			const budget = this.budgetFor(host.file.path);
 			const rematch = await planEmbedPass({
 				record: snapshot,
 				sliceHash: resolved.sliceHash,
 				candidates,
-				budget,
 				yieldToHost: () => new Promise<void>((resolve) => window.setTimeout(resolve, 0)),
+				queue: this.queueFor(host.file.path),
+				checkStopped: () => {
+					if (this.stale(el, generation)) throw new PassStopped();
+				},
 				matcherOptions: this.deps.matcherOptions,
 				now: (this.deps.now ?? Date.now)(),
 			});
@@ -499,13 +503,7 @@ export class EmbedFoldRestorer {
 			if (this.stale(el, generation)) return;
 			// E3: a fold or unfold Dan made while this pass was matching wins. Start over from the
 			// record as it is now, so the pass never undoes (or re-does) what he just did.
-			if (recordFoldsKey(this.deps.store.getEmbed(resolved.identity)) !== recordFoldsKey(snapshot)) {
-				// The outcome is thrown away and the next go pays again: give this attempt's
-				// comparisons back, so one embed that keeps being clicked cannot use up the
-				// budget meant for its siblings (PR-6 R8).
-				budget.refund(rematch.comparisons);
-				continue;
-			}
+			if (recordFoldsKey(this.deps.store.getEmbed(resolved.identity)) !== recordFoldsKey(snapshot)) continue;
 
 			// From here to the clicks there is no await: what the arrows show is what is planned against.
 			const arrows = describeArrows(el);
@@ -514,14 +512,6 @@ export class EmbedFoldRestorer {
 				collapsed: arrow.indicator.classList.contains(COLLAPSED_CLASS),
 			}));
 			const plan = planEmbedRestore({ matches, candidates, arrows: live });
-			// Out of comparison budget: some stored folds could not be placed this pass, so what the
-			// embed shows is not second-guessed either. Folds that were placed are applied; nothing is
-			// unfolded, and the record is not touched (E7). This is a deliberate reading of the spec's
-			// "embeds that run out of budget are not folded": the folds that were placed are confident
-			// matches, so applying them is safe, and only the ones that could not be placed are left
-			// out (PR-6 R6).
-			if (rematch.budgetExhausted) plan.unfold = [];
-
 			// G3/G4: the slice changed and the folds were placed on it: the record now describes the
 			// new slice, so a second edit matches against the latest state. No await since the check
 			// above, so this cannot overwrite a fold or unfold Dan has just made (E3).

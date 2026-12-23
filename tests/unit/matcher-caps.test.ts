@@ -1,7 +1,7 @@
 /**
- * src/matcher.ts: E6 fold cap, comparison cap, yielding (C21-C23, C28), plus the added edge
- * cases that don't have a more specific home — empty stored/candidates, a normalized-empty line,
- * and 200-run shuffle determinism with no candidate reused (C24, C25 second half).
+ * src/matcher.ts: no fold or comparison limit, yielding (C23, C28), plus the added edge cases
+ * that don't have a more specific home — empty stored/candidates, a normalized-empty line, and
+ * 200-run shuffle determinism with no candidate reused (C24, C25 second half).
  */
 import { describe, expect, it, vi } from "vitest";
 import * as similarityModule from "../../src/similarity";
@@ -12,70 +12,14 @@ function tasksMarkdown(labels: string[]): string {
 	return labels.map((label) => `- [ ] ${label}`).join("\n");
 }
 
-describe("E6 C21: at most maxFolds stored anchors are processed, in stored order", () => {
-	it("the rest return none/capped without ever entering a tier", async () => {
-		const labels = Array.from({ length: 10 }, (_, i) => `distinct task ${i}`);
-		const stored = anchorsFrom(tasksMarkdown(labels));
-		const candidates = anchorsFrom(tasksMarkdown(labels)); // every one has an exact match
-
-		const results = await matchAnchors(stored, candidates, { maxFolds: 3 });
-
-		for (let i = 0; i < 3; i++) expect(results[i].tier).toBe("exact");
-		for (let i = 3; i < 10; i++) expect(results[i]).toEqual({ tier: "none", reason: "capped" });
-	});
-
-	it("maxFolds is unlimited by default", async () => {
+describe("no fold or comparison limit", () => {
+	it("every stored fold is looked for", async () => {
 		const labels = Array.from({ length: 620 }, (_, i) => `default limit task ${i}`);
 		const results = await matchAnchors(anchorsFrom(tasksMarkdown(labels)), anchorsFrom(tasksMarkdown(labels)));
 		expect(results.filter((r) => r.tier === "exact")).toHaveLength(620);
 	});
 
-	it("maxFolds: 0 caps everything immediately, before any tier runs", async () => {
-		const stored = anchorsFrom("- [ ] a\n- [ ] b");
-		const candidates = anchorsFrom("- [ ] a\n- [ ] b"); // would otherwise match exactly
-		const results = await matchAnchors(stored, candidates, { maxFolds: 0 });
-		expect(results).toEqual([
-			{ tier: "none", reason: "capped" },
-			{ tier: "none", reason: "capped" },
-		]);
-	});
-});
-
-describe("E6 C22: at most maxComparisons similarity() calls per run", () => {
-	it("tier 1 lookups don't count, only tiers 2/3 do; capped folds are never reported as matched", async () => {
-		// 10 top-level tasks, each with its own distinct, slightly-reworded candidate at the
-		// same sibling index — one tier-2 comparison per anchor, 10 possible in total.
-		const storedLabels = Array.from({ length: 10 }, (_, i) => `task number ${i} changed`);
-		const candidateLabels = Array.from({ length: 10 }, (_, i) => `task number ${i}`);
-		const stored = anchorsFrom(tasksMarkdown(storedLabels));
-		const candidates = anchorsFrom(tasksMarkdown(candidateLabels));
-
-		const spy = vi.spyOn(similarityModule, "similarity"); // real implementation, just counted
-
-		const results = await matchAnchors(stored, candidates, { maxComparisons: 3 });
-
-		expect(spy.mock.calls.length).toBeLessThanOrEqual(3);
-		expect(spy.mock.calls.length).toBe(3); // the cap is reached, not merely respected
-		for (let i = 0; i < 3; i++) expect(results[i]).toEqual({ tier: "positional", target: i }); // earlier matches kept
-		for (let i = 3; i < 10; i++) expect(results[i]).toEqual({ tier: "none", reason: "capped" });
-
-		vi.restoreAllMocks();
-	});
-
-	it("lowering the caps through options never reports a capped fold as matched", async () => {
-		const storedLabels = Array.from({ length: 5 }, (_, i) => `another task ${i} changed`);
-		const candidateLabels = Array.from({ length: 5 }, (_, i) => `another task ${i}`);
-		const stored = anchorsFrom(tasksMarkdown(storedLabels));
-		const candidates = anchorsFrom(tasksMarkdown(candidateLabels));
-
-		const results = await matchAnchors(stored, candidates, { maxComparisons: 0 });
-		for (const result of results) {
-			expect(result.tier).toBe("none");
-			expect("target" in result).toBe(false);
-		}
-	});
-
-	it("maxComparisons is unlimited by default", async () => {
+	it("comparing goes on past 5,000 calls", async () => {
 		// 80 reworded tasks of one length in one run of siblings: after one positional comparison
 		// each, plus 79 fuzzy ones for each that missed, the count passes 5,000.
 		const stored = anchorsFrom(tasksMarkdown(Array.from({ length: 80 }, (_, i) => `default limit ${100 + i}`)));
@@ -85,32 +29,10 @@ describe("E6 C22: at most maxComparisons similarity() calls per run", () => {
 		const results = await matchAnchors(stored, candidates, { skipUnreachable: false });
 
 		expect(spy.mock.calls.length).toBeGreaterThan(5000);
-		expect(results.some((r) => r.tier === "none" && r.reason === "capped")).toBe(false);
+		expect(results).toHaveLength(80);
 		vi.restoreAllMocks();
 	});
 
-	it("PR-6 (E7): the smaller budget an embed is handed because other embeds of its host spent some stops its comparing early and returns capped", async () => {
-		const storedLabels = Array.from({ length: 10 }, (_, i) => `shared host task ${i} changed`);
-		const candidateLabels = Array.from({ length: 10 }, (_, i) => `shared host task ${i}`);
-		const stored = anchorsFrom(tasksMarkdown(storedLabels));
-		const candidates = anchorsFrom(tasksMarkdown(candidateLabels));
-		const spy = vi.spyOn(similarityModule, "similarity");
-
-		// A host budget of 14: the first embed spends 10 of it, so the next is handed the 4 left.
-		const hostBudget = 14;
-		const first = await matchAnchors(stored, candidates, { maxComparisons: hostBudget });
-		const spent = spy.mock.calls.length;
-		expect(spent).toBe(10);
-		expect(first.every((r) => r.tier === "positional")).toBe(true);
-
-		spy.mockClear();
-		const second = await matchAnchors(stored, candidates, { maxComparisons: hostBudget - spent });
-		expect(spy.mock.calls.length).toBe(4); // stopped early, at the remaining budget
-		for (let i = 0; i < 4; i++) expect(second[i]).toEqual({ tier: "positional", target: i });
-		for (let i = 4; i < 10; i++) expect(second[i]).toEqual({ tier: "none", reason: "capped" });
-
-		vi.restoreAllMocks();
-	});
 });
 
 describe("E6 C23: matchAnchors is async and yields through an injected yieldToHost", () => {

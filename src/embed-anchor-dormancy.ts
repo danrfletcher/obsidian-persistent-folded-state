@@ -1,5 +1,5 @@
 /**
- * Dormant folds inside a live embed (ticket warkworth-21, PR-7, G14, G16, E7). When an embed
+ * Dormant folds inside a live embed (ticket warkworth-21, PR-7, G14, G16). When an embed
  * renders and the matcher has no confident place for one of its stored folds (no candidate,
  * below threshold, or a tie), the fold is not lost and not guessed at: it becomes a dormant
  * anchor in the record's `dormant` list, stamped with the time it first went dormant, and its
@@ -15,12 +15,10 @@
  *  - one 10 minutes old is forgotten (`freshDormantAnchors`, wall clock, src/dormant.ts).
  *
  * Reuses src/dormant.ts and the embed re-match planner (src/embed-rematch.ts, and through it the
- * matcher with its thresholds and the embed limits) unchanged. Active and dormant anchors go through one
- * matcher call, active first, so a block is taken by at most one of them, as for a note
- * (src/fold-restorer.ts). The dormant retries draw on the same per-host comparison budget as the
- * active re-match and run in the same yielded chunks, so typing is never blocked and nothing is
- * dropped for want of budget or cap (E7): an anchor the matcher did not look at (`capped`) is kept
- * as it was. With the budget exhausted the record is not changed at all.
+ * matcher with its thresholds) unchanged. Active and dormant anchors go through one matcher call,
+ * active first, so a block is taken by at most one of them, as for a note (src/fold-restorer.ts).
+ * The dormant retries are paced and stopped exactly as the active re-match is, so typing is never
+ * blocked. Every anchor is looked for: an active fold with no match goes dormant.
  *
  * Plain data in, plain data out: no Obsidian, DOM, CodeMirror, store, file or timer imports, and
  * `now` is an argument. Dormancy of a whole embed (the link retargeted or broken) is
@@ -30,7 +28,7 @@ import { anchorKey, parseAnchor } from "./anchors";
 import type { Anchor, AnchoredBlock } from "./anchors";
 import { addDormant, dropDormantClaimedByActive, freshDormantAnchors, splitDormantResults, survivorsStillDormant } from "./dormant";
 import { planEmbedRematch } from "./embed-rematch";
-import type { HostComparisonBudget } from "./embed-rematch";
+import type { HostMatchQueue } from "./embed-rematch";
 import type { MatchResult, MatcherOptions } from "./matcher";
 import type { EmbedFoldRecord, StoredAnchor } from "./types";
 
@@ -41,8 +39,10 @@ export interface EmbedPassInput {
 	sliceHash: string;
 	/** The blocks of the embed's slice (`buildAnchors(sliceText)`). */
 	candidates: readonly AnchoredBlock[];
-	budget: HostComparisonBudget;
 	yieldToHost: () => Promise<void> | void;
+	/** As in `RematchInput`: the host's queue and the way to end a match. */
+	queue?: HostMatchQueue;
+	checkStopped?: () => void;
 	matcherOptions?: MatcherOptions;
 	/** Wall-clock time (ms). */
 	now: number;
@@ -59,11 +59,6 @@ export interface EmbedPassOutcome {
 	/** One result per active stored fold, then one per fresh dormant anchor (the retry), for
 	 * `planEmbedRestore`. A dormant anchor that did not match, or was dropped, is "none". */
 	matches: MatchResult[];
-	/** True when the host's budget ran out before everything was placed: no update is made. */
-	budgetExhausted: boolean;
-	/** Comparisons this pass charged to the host budget (both matcher calls), so a caller that
-	 * throws the outcome away can refund them. */
-	comparisons: number;
 	/** The record changes to write, or null when there is nothing to write. */
 	update: EmbedPassUpdate | null;
 	/** Dormant anchors that matched and moved back to the active set. */
@@ -100,7 +95,14 @@ export async function planEmbedPass(input: EmbedPassInput): Promise<EmbedPassOut
 	const { record, candidates } = input;
 	const stored = parseAll(record?.folds ?? []);
 	const survivors = freshDormantAnchors(record?.dormant ?? [], input.now);
-	const common = { sliceHash: input.sliceHash, candidates, budget: input.budget, yieldToHost: input.yieldToHost, matcherOptions: input.matcherOptions };
+	const common = {
+		sliceHash: input.sliceHash,
+		candidates,
+		yieldToHost: input.yieldToHost,
+		queue: input.queue,
+		checkStopped: input.checkStopped,
+		matcherOptions: input.matcherOptions,
+	};
 
 	// No dormant anchor to retry: the PR-6 planner as it was, plus the no-match -> dormant step.
 	// With some, a single matcher call over both (active first) so they cannot share a block.
@@ -109,14 +111,11 @@ export async function planEmbedPass(input: EmbedPassInput): Promise<EmbedPassOut
 		storedHash: survivors.length === 0 ? record?.contentHash : undefined,
 		...common,
 	});
-	if (rematch.budgetExhausted) return { matches: rematch.matches, budgetExhausted: true, comparisons: rematch.comparisons, update: null, promoted: 0, droppedClaimed: 0 };
-
 	const activeMatches = rematch.matches.slice(0, stored.length);
 	const dormantResults = rematch.matches.slice(stored.length);
 	const split = splitDormantResults(survivors, dormantResults);
 	let stillDormant = split.stillDormant;
 	let droppedClaimed = 0;
-	let comparisons = rematch.comparisons;
 
 	// G14: of the dormant anchors with no match, drop those that would have matched a block an
 	// active fold took. Asked on their own, with no active fold competing.
@@ -125,17 +124,13 @@ export async function planEmbedPass(input: EmbedPassInput): Promise<EmbedPassOut
 	for (const match of activeMatches) if (match.tier !== "none") activeTargets.add(match.target);
 	if (losers.length > 0 && activeTargets.size > 0) {
 		const solo = await planEmbedRematch({ stored: losers.map((l) => l.anchor), storedHash: undefined, ...common });
-		comparisons += solo.comparisons;
-		if (!solo.budgetExhausted) {
-			const verdict = dropDormantClaimedByActive(losers, solo.matches, activeTargets);
-			stillDormant = verdict.kept;
-			droppedClaimed = verdict.dropped.length;
-		}
+		const verdict = dropDormantClaimedByActive(losers, solo.matches, activeTargets);
+		stillDormant = verdict.kept;
+		droppedClaimed = verdict.dropped.length;
 	}
 
 	// The new record: placed folds follow their blocks, retried dormant anchors that matched join
-	// them, folds with no confident place go dormant (a repeat keeps its stamp), and a fold the
-	// matcher never looked at (over the cap) stays exactly as stored.
+	// them, and folds with no confident place go dormant (a repeat keeps its stamp).
 	const folds = new Map<string, StoredAnchor>();
 	const missed: Anchor[] = [];
 	const keep = (anchor: Anchor): void => {
@@ -143,9 +138,8 @@ export async function planEmbedPass(input: EmbedPassInput): Promise<EmbedPassOut
 	};
 	stored.forEach((anchor, i) => {
 		const match = activeMatches[i];
-		if (match !== undefined && match.tier !== "none" && candidates[match.target] !== undefined) keep(candidates[match.target].anchor);
-		else if (match !== undefined && match.tier === "none" && match.reason !== "capped") missed.push(anchor);
-		else keep(anchor);
+		if (match.tier === "none") missed.push(anchor);
+		else keep(candidates[match.target]?.anchor ?? anchor);
 	});
 	const dormant = addDormant(stillDormant, missed, input.now);
 	for (const matched of split.matched) {
@@ -161,8 +155,6 @@ export async function planEmbedPass(input: EmbedPassInput): Promise<EmbedPassOut
 		JSON.stringify(record.dormant) === JSON.stringify(next.dormant);
 	return {
 		matches: rematch.matches,
-		budgetExhausted: false,
-		comparisons,
 		// Nothing stored and nothing dormant means nothing to write (E12: no state is created here).
 		update: record === undefined || unchanged ? null : next,
 		promoted: split.matched.length,

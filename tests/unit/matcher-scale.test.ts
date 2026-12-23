@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as anchorsModule from "../../src/anchors";
 import { anchorKey, buildAnchors, type Anchor, type AnchorParentRef } from "../../src/anchors";
 import { addDormant } from "../../src/dormant";
-import { HostComparisonBudget, planEmbedRematch } from "../../src/embed-rematch";
+import { planEmbedRematch } from "../../src/embed-rematch";
 import { matchAnchors, type MatcherOptions, type MatchResult } from "../../src/matcher";
 import * as similarityModule from "../../src/similarity";
 import { appended, fullReword, largeNote, lightReword, render, seededRandom, spread, taskAnchors, without } from "../fixtures/large-note";
@@ -44,7 +44,7 @@ describe("1,500 folds", () => {
 		expect(yields.calls).toBeGreaterThan(3);
 	});
 
-	it("E13: every line lightly reworded: all placed, none capped", async () => {
+	it("E13: every line lightly reworded: all placed", async () => {
 		const results = await matchAnchors(stored, candidatesOf(render(lightReword(note, 2))));
 		expect(results.filter((r) => r.tier === "none")).toEqual([]);
 		expect(new Set(results.map((r) => (r.tier === "none" ? -1 : r.target))).size).toBe(1500);
@@ -55,7 +55,6 @@ describe("1,500 folds", () => {
 		const results = await matchAnchors(stored, candidatesOf(render(without(lightReword(note, 2), gone))));
 		const missed = results.flatMap((r, i) => (r.tier === "none" ? [i] : []));
 		expect(missed).toEqual(gone);
-		expect(results.filter((r) => r.tier === "none" && r.reason === "capped")).toEqual([]);
 	}, 60_000);
 
 	it("E13: every word changed: every fold is searched, all miss, and the default pacing yields 10 times or more", async () => {
@@ -216,24 +215,20 @@ describe("pacing and cost", () => {
 		expect(new Set(result.map((raw) => anchorKey(raw as unknown as Anchor))).size).toBe(1500);
 	});
 
-	it("an embed pass with nearly every pair skipped still yields to the host, at no cost to its budget", async () => {
+	it("an embed pass with nearly every pair skipped still yields to the host", async () => {
 		const note = largeNote(8, 100, 1);
 		const reworded = render(fullReword(note, 9));
 		const spy = vi.spyOn(similarityModule, "similarity");
-		const budget = new HostComparisonBudget();
 		let yields = 0;
 		await planEmbedRematch({
 			stored: taskAnchors(render(note)),
 			storedHash: "old",
 			sliceHash: "new",
 			candidates: buildAnchors(reworded),
-			budget,
 			yieldToHost: () => void yields++,
 			matcherOptions: { workUnitsPerYield: 20_000 },
 		});
-		// The one uncharged call is the reworded heading's own (a parent, not a stored fold).
-		expect(budget.total - budget.remaining).toBe(spy.mock.calls.length - 1);
-		expect(spy.mock.calls.length).toBeLessThan(250); // too few for the comparison counter to yield
+		expect(spy.mock.calls.length).toBeLessThan(250); // nearly every pair was skipped
 		expect(yields).toBeGreaterThan(5);
 	});
 });

@@ -1,19 +1,18 @@
 /**
  * src/embed-rematch.ts (ticket warkworth-21, PR-6): the pure re-match planner. Table-driven over
  * the tier rules (G3), ambiguity and tie rules (E2), the one-stored-anchor-per-block rule, the
- * 500-fold cap and the shared 5,000-comparison host budget (E7). Anchors are built with the real
- * extractor through tests/fixtures/matcher/build-anchors.ts. The boundary rows pin the similarity
+ * absence of any fold or comparison limit, the host's match queue and pacing. Anchors are built
+ * with the real extractor through tests/fixtures/matcher/build-anchors.ts. The boundary rows pin the similarity
  * score with a spy on `similarity.ts`, as tests/unit/matcher-tiers.test.ts does, so they are
  * about the thresholds and not about how two crafted strings happen to score.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildAnchors } from "../../src/anchors";
 import type { Anchor } from "../../src/anchors";
-import { HostComparisonBudget, planEmbedRematch } from "../../src/embed-rematch";
+import { HostMatchQueue, planEmbedRematch } from "../../src/embed-rematch";
 import type { RematchInput } from "../../src/embed-rematch";
 import { hashText } from "../../src/fold-store";
 import { FUZZY_THRESHOLD_LONG, FUZZY_THRESHOLD_SHORT, POSITIONAL_THRESHOLD, SHORT_LONG_SPLIT } from "../../src/matcher";
-import { MAX_COMPARISONS, MAX_FOLDS } from "../../src/embed-rematch";
 import * as similarityModule from "../../src/similarity";
 import { anchorsFrom } from "../fixtures/matcher/build-anchors";
 
@@ -24,13 +23,12 @@ afterEach(() => {
 const tasks = (labels: string[]): string => labels.map((label) => `- [ ] ${label}`).join("\n");
 
 /** An input for a slice that changed: the record's hash is of `oldText`, the slice is `newText`. */
-function changed(oldText: string, newText: string, pick: (anchors: Anchor[]) => Anchor[] = (a) => a, budget = new HostComparisonBudget()): RematchInput {
+function changed(oldText: string, newText: string, pick: (anchors: Anchor[]) => Anchor[] = (a) => a): RematchInput {
 	return {
 		stored: pick(anchorsFrom(oldText)),
 		storedHash: hashText(oldText),
 		sliceHash: hashText(newText),
 		candidates: buildAnchors(newText),
-		budget,
 		yieldToHost: () => undefined,
 	};
 }
@@ -48,7 +46,6 @@ describe("G3: the tiers and thresholds are the matcher's own", () => {
 		const spy = vi.spyOn(similarityModule, "similarity");
 		const out = await planEmbedRematch(changed(tasks(["Draft proposal"]), tasks(["draft **proposal**"])));
 		expect(out.matches).toEqual([{ tier: "exact", target: 0 }]);
-		expect(out.comparisons).toBe(0);
 		expect(spy).not.toHaveBeenCalled();
 	});
 
@@ -57,11 +54,11 @@ describe("G3: the tiers and thresholds are the matcher's own", () => {
 		[POSITIONAL_THRESHOLD, "positional"],
 		[POSITIONAL_THRESHOLD + 0.01, "positional"],
 	])("positional (same sibling index and indent): similarity %s -> %s", async (score, tier) => {
-		vi.spyOn(similarityModule, "similarity").mockReturnValue(score);
+		const spy = vi.spyOn(similarityModule, "similarity").mockReturnValue(score);
 		const out = await planEmbedRematch({ ...changed(tasks(["alpha"]), tasks(["alpha renamed"])), matcherOptions: FIXED_SCORES });
 		expect(out.matches[0].tier).toBe(tier);
 		expect(out.update !== null).toBe(tier === "positional");
-		expect(out.comparisons).toBe(1);
+		expect(spy).toHaveBeenCalledTimes(1);
 	});
 
 	// The stored anchor is the 2nd task (sibling index 1); the slice holds only one task (index 0), so
@@ -134,7 +131,6 @@ describe("G4: the same slice re-applies the stored set without the matcher", () 
 			storedHash: hashText(text),
 			sliceHash: hashText(text),
 			candidates: buildAnchors(text),
-			budget: new HostComparisonBudget(0), // no budget at all: it must not be needed
 			yieldToHost: () => undefined,
 		});
 		expect(out.usedMatcher).toBe(false);
@@ -143,7 +139,6 @@ describe("G4: the same slice re-applies the stored set without the matcher", () 
 			{ tier: "exact", target: 2 },
 		]);
 		expect(out.update).toBeNull();
-		expect(out.comparisons).toBe(0);
 		expect(spy).not.toHaveBeenCalled();
 	});
 
@@ -153,7 +148,6 @@ describe("G4: the same slice re-applies the stored set without the matcher", () 
 			storedHash: hashText(text),
 			sliceHash: hashText(text),
 			candidates: buildAnchors(text),
-			budget: new HostComparisonBudget(),
 			yieldToHost: () => undefined,
 		});
 		expect(out.usedMatcher).toBe(true);
@@ -166,7 +160,7 @@ describe("G4: the same slice re-applies the stored set without the matcher", () 
 
 	it("an embed with no stored folds plans nothing and writes nothing", async () => {
 		const out = await planEmbedRematch({ ...changed(text, "other"), stored: [] });
-		expect(out).toEqual({ matches: [], usedMatcher: false, comparisons: 0, budgetExhausted: false, foldsOverCap: 0, update: null });
+		expect(out).toEqual({ matches: [], usedMatcher: false, update: null });
 	});
 });
 
@@ -210,131 +204,88 @@ describe("G3/G4: the record after a successful re-match", () => {
 	});
 });
 
-describe("E7: at most 500 folds are placed per embed", () => {
+describe("every stored fold is looked for, however many there are", () => {
 	const headings = (n: number, suffix = ""): string => Array.from({ length: n }, (_, i) => `## Heading ${i + 1}${suffix}\nbody ${i + 1}`).join("\n");
-
 	const onlyHeadings = (anchors: Anchor[]): Anchor[] => anchors.filter((a) => a.kind === "heading");
 
-	it("MAX_FOLDS is 500", () => {
-		expect(MAX_FOLDS).toBe(500);
+	it("changed slice: all 600 stored folds are placed and follow the new wording", async () => {
+		const newText = headings(600, " renamed");
+		const out = await planEmbedRematch(changed(headings(600), newText, onlyHeadings));
+		expect(out.usedMatcher).toBe(true);
+		expect(out.matches.filter((m) => m.tier === "positional")).toHaveLength(600);
+		expect(out.update?.folds).toEqual(onlyHeadings(anchorsFrom(newText)));
 	});
 
-	it("600 stored folds: the first 500 are placed, the other 100 are capped, kept in the update untouched and not applied", async () => {
-		const oldText = headings(600);
-		const newText = headings(600) + "\n\nnew trailing paragraph";
-		const input = changed(oldText, newText, onlyHeadings);
-		expect(input.stored).toHaveLength(600);
-		const out = await planEmbedRematch(input);
-		expect(out.matches.slice(0, 500).every((m) => m.tier === "exact")).toBe(true);
-		expect(out.matches.slice(500)).toEqual(Array.from({ length: 100 }, () => ({ tier: "none", reason: "capped" })));
-		expect(out.foldsOverCap).toBe(100);
-		expect(out.budgetExhausted).toBe(false); // the fold cap is not the comparison budget
-		expect(out.update?.folds).toHaveLength(600);
-		expect(out.update?.folds.slice(500)).toEqual(input.stored.slice(500));
-	});
-
-	it("the same cap holds on the same-slice path", async () => {
+	it("same slice: all 600 are placed, with no comparison and nothing to write", async () => {
+		const spy = vi.spyOn(similarityModule, "similarity");
 		const text = headings(600);
 		const out = await planEmbedRematch(changed(text, text, onlyHeadings));
 		expect(out.usedMatcher).toBe(false);
-		expect(out.matches.filter((m) => m.tier === "exact")).toHaveLength(500);
-		expect(out.foldsOverCap).toBe(100);
+		expect(out.matches.filter((m) => m.tier === "exact")).toHaveLength(600);
+		expect(out.update).toBeNull();
+		expect(spy).not.toHaveBeenCalled();
 	});
+
+	it("51 inputs of 200 reworded tasks sharing one queue are all placed", async () => {
+		const words = (suffix: string): string => tasks(Array.from({ length: 200 }, (_, i) => `task number ${i} ${suffix}`));
+		const queue = new HostMatchQueue();
+		const input = changed(words("original"), words("reworded"));
+		const outcomes = await Promise.all(Array.from({ length: 51 }, () => planEmbedRematch({ ...input, queue })));
+		for (const out of outcomes) {
+			expect(out.matches.filter((m) => m.tier === "positional")).toHaveLength(200);
+			expect(out.update?.folds).toHaveLength(200);
+		}
+	}, 60_000);
 });
 
-describe("E7: 5,000 comparisons per host per render pass, shared by every embed", () => {
-	/** An embed of `n` reworded tasks: one positional comparison each. */
-	const reworded = (n: number): [string, string] => [
-		tasks(Array.from({ length: n }, (_, i) => `task number ${i} original`)),
-		tasks(Array.from({ length: n }, (_, i) => `task number ${i} reworded`)),
-	];
-
-	it("MAX_COMPARISONS is 5,000 and a new budget holds all of it", () => {
-		expect(MAX_COMPARISONS).toBe(5000);
-		expect(new HostComparisonBudget().remaining).toBe(5000);
-	});
-
-	it("each embed is charged exactly the comparisons it made, and the next one gets what is left", async () => {
-		const budget = new HostComparisonBudget(10);
-		const [oldText, newText] = reworded(6);
-		const a = await planEmbedRematch(changed(oldText, newText, undefined, budget));
-		expect(a.comparisons).toBe(6);
-		expect(budget.remaining).toBe(4);
-		const b = await planEmbedRematch(changed(oldText, newText, undefined, budget));
-		expect(b.comparisons).toBe(4);
-		expect(b.budgetExhausted).toBe(true);
-		expect(b.matches.filter((m) => m.tier === "positional")).toHaveLength(4);
-		expect(b.matches.filter((m) => m.tier === "none" && m.reason === "capped")).toHaveLength(2);
-		expect(budget.remaining).toBe(0);
-	});
-
-	it("an embed that runs out of budget gets no record update: its stored folds are kept, not forgotten", async () => {
-		const budget = new HostComparisonBudget(2);
-		const [oldText, newText] = reworded(6);
-		const out = await planEmbedRematch(changed(oldText, newText, undefined, budget));
-		expect(out.budgetExhausted).toBe(true);
-		expect(out.update).toBeNull();
-	});
-
-	it("an embed with no budget left still places what needs no comparison (exact text)", async () => {
-		const budget = new HostComparisonBudget(0);
-		const out = await planEmbedRematch(changed(tasks(["same text"]), tasks(["same text", "added"]), undefined, budget));
-		expect(out.matches).toEqual([{ tier: "exact", target: 0 }]);
-		expect(out.budgetExhausted).toBe(false);
-	});
-
-	it("51 embeds of 200 comparisons each share 5,000 between them (run one after another)", async () => {
-		const budget = new HostComparisonBudget();
-		const [oldText, newText] = reworded(200);
-		let total = 0;
-		const outcomes = [];
-		for (let i = 0; i < 51; i++) {
-			const out = await planEmbedRematch(changed(oldText, newText, undefined, budget));
-			total += out.comparisons;
-			outcomes.push(out);
-		}
-		expect(total).toBe(5000); // not 51 x 200 = 10,200, and not 51 x 5,000
-		expect(budget.remaining).toBe(0);
-		expect(outcomes.slice(0, 25).every((o) => !o.budgetExhausted)).toBe(true); // 25 x 200 = 5,000
-		expect(outcomes.slice(25).every((o) => o.budgetExhausted && o.comparisons === 0 && o.update === null)).toBe(true);
-	});
-
-	it("embeds matching at the same time cannot overspend: the budget serialises them", async () => {
-		const budget = new HostComparisonBudget();
-		const [oldText, newText] = reworded(200);
-		const outcomes = await Promise.all(Array.from({ length: 51 }, () => planEmbedRematch(changed(oldText, newText, undefined, budget))));
-		expect(outcomes.reduce((sum, o) => sum + o.comparisons, 0)).toBe(5000);
-		expect(budget.remaining).toBe(0);
+describe("the host's match queue", () => {
+	it("runs at most one task at a time, in the order they were asked for", async () => {
+		const queue = new HostMatchQueue();
+		const events: string[] = [];
+		const task = (name: string, turns: number) => async (): Promise<string> => {
+			events.push(`start ${name}`);
+			for (let i = 0; i < turns; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+			events.push(`end ${name}`);
+			return name;
+		};
+		const results = await Promise.all([queue.exclusive(task("a", 3)), queue.exclusive(task("b", 1)), queue.exclusive(task("c", 0))]);
+		expect(results).toEqual(["a", "b", "c"]);
+		expect(events).toEqual(["start a", "end a", "start b", "end b", "start c", "end c"]);
 	});
 
 	it("a task that throws does not stop the embeds queued behind it", async () => {
-		const budget = new HostComparisonBudget();
-		await expect(budget.exclusive(async () => Promise.reject(new Error("boom")))).rejects.toThrow("boom");
-		await expect(budget.exclusive(async () => "next")).resolves.toBe("next");
+		const queue = new HostMatchQueue();
+		const thrown = queue.exclusive(async () => Promise.reject(new Error("boom")));
+		const next = queue.exclusive(async () => "next");
+		await expect(thrown).rejects.toThrow("boom");
+		await expect(next).resolves.toBe("next");
+	});
+
+	it("checkStopped is asked before a queued match starts, and what it throws comes out", async () => {
+		const spy = vi.spyOn(similarityModule, "similarity");
+		const input = { ...changed(tasks(["alpha"]), tasks(["alpha renamed"])), queue: new HostMatchQueue() };
+		const stopped = planEmbedRematch({
+			...input,
+			checkStopped: () => {
+				throw new Error("stopped");
+			},
+		});
+		await expect(stopped).rejects.toThrow("stopped");
+		expect(spy).not.toHaveBeenCalled();
 	});
 });
 
-describe("E7: comparisons are made in yielded chunks", () => {
-	it("yields to the host every CHUNK_SIZE (250) comparisons", async () => {
-		const [oldText, newText] = [
-			tasks(Array.from({ length: 600 }, (_, i) => `task number ${i} original`)),
-			tasks(Array.from({ length: 600 }, (_, i) => `task number ${i} reworded`)),
-		];
-		let yields = 0;
-		const input = changed(oldText, newText);
-		const out = await planEmbedRematch({ ...input, yieldToHost: () => void yields++ });
-		expect(out.comparisons).toBe(500); // the fold cap: 500 of the 600 are processed
-		expect(yields).toBe(2); // after the 250th and the 500th comparison
-	});
+describe("pacing: the matcher yields to the host by work done", () => {
+	const filler = "harbour lantern meadow ".repeat(8);
+	const headings = (suffix: string): string => Array.from({ length: 600 }, (_, i) => `## Heading ${i + 1} ${filler}${suffix}`).join("\n");
 
-	it("the chunk size is the matcher's, and the hook it is handed is the one awaited", async () => {
-		const [oldText, newText] = [tasks(["a one", "b two", "c three", "d four"]), tasks(["a one!", "b two!", "c three!", "d four!"])];
+	it("600 headings of about 200 characters, one comparison each, yield a handful of times", async () => {
+		const spy = vi.spyOn(similarityModule, "similarity");
 		let yields = 0;
-		const out = await planEmbedRematch({
-			...changed(oldText, newText),
-			matcherOptions: { chunkSize: 2, yieldToHost: () => void yields++ },
-		});
-		expect(out.comparisons).toBe(4);
-		expect(yields).toBe(2);
-	});
+		const out = await planEmbedRematch({ ...changed(headings("original"), headings("reworded")), yieldToHost: () => void yields++ });
+		expect(out.matches.filter((m) => m.tier === "positional")).toHaveLength(600);
+		expect(spy).toHaveBeenCalledTimes(600);
+		expect(yields).toBeGreaterThanOrEqual(5);
+		expect(yields).toBeLessThan(60);
+	}, 60_000);
 });

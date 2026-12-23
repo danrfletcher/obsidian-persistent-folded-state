@@ -61,8 +61,8 @@
  * tie (C14, E2) — the parent chain only ever separates an *already-tied* match score; it never
  * raises a score or rescues a below-threshold candidate.
  *
- * Large notes. A run has no fold or comparison limit unless its caller sets one. Three things
- * let an unlimited run finish without holding up the user's typing:
+ * Large notes. A run has no fold or comparison limit. Three things let it finish without holding
+ * up the user's typing:
  *  - the exact skip: before `similarity()` is called for a pair that is held against a bar, the
  *    best score the pair could possibly get (its real word overlap, plus the smallest edit
  *    distance its two lengths allow) is worked out. A pair that cannot reach the bar is left
@@ -77,12 +77,12 @@ import * as similarityModule from "./similarity";
 import type { Anchor, AnchorParentRef } from "./anchors";
 
 export type MatchTier = "exact" | "positional" | "fuzzy";
-export type NoMatchReason = "no-candidate" | "below-threshold" | "ambiguous" | "capped";
+export type NoMatchReason = "no-candidate" | "below-threshold" | "ambiguous";
 
 export type MatchResult = { tier: MatchTier; target: number } | { tier: "none"; reason: NoMatchReason };
 
-/** Every threshold and limit named in one place (C3), each overridable through `options` so
- * tests can shrink them to exercise boundary/limit behaviour without huge fixtures. */
+/** Every threshold and pacing setting named in one place (C3), each overridable through
+ * `options` so tests can shrink them to exercise boundary behaviour without huge fixtures. */
 export interface MatcherOptions {
 	/** G4 Tier 2: minimum similarity for a same-sibling-index-and-indent candidate. */
 	positionalThreshold?: number;
@@ -95,17 +95,10 @@ export interface MatcherOptions {
 	/** The character-count split between the fuzzy tier's two bars, measured on the *shorter* of
 	 * the two normalized strings being compared (G4: "shorter text"). */
 	shortLongSplit?: number;
-	/** At most this many stored anchors are processed per run, in stored order; the rest are
-	 * `none / capped` without ever entering a tier. Unlimited by default. */
-	maxFolds?: number;
-	/** At most this many `similarity()` calls happen per run, across tiers 2 and 3 only.
-	 * Unlimited by default. */
-	maxComparisons?: number;
 	/** `yieldToHost()` is awaited every this many tier-2 and tier-3 comparisons. */
 	chunkSize?: number;
-	/** The comparison counter's hook, awaited every `chunkSize` comparisons: src/embed-rematch.ts
-	 * meters its budget with it. A skipped pair is not a comparison and never counts here. Not
-	 * the pacing hook (see `yieldForWork`). Defaults to a no-op. */
+	/** The comparison counter's hook, awaited every `chunkSize` comparisons. A skipped pair is
+	 * not a comparison and never counts here. Not the pacing hook (see `yieldForWork`). Defaults to a no-op. */
 	yieldToHost?: () => Promise<void> | void;
 	/** Leave out pairs that cannot reach their bar (the exact skip). On by default; a test that
 	 * replaces `similarity()` with fixed scores turns it off. */
@@ -143,8 +136,6 @@ interface ResolvedOptions {
 	fuzzyThresholdLong: number;
 	fuzzyThresholdShort: number;
 	shortLongSplit: number;
-	maxFolds: number;
-	maxComparisons: number;
 	chunkSize: number;
 	yieldToHost: () => Promise<void> | void;
 	skipUnreachable: boolean;
@@ -158,8 +149,6 @@ function resolveOptions(options: MatcherOptions | undefined): ResolvedOptions {
 		fuzzyThresholdLong: options?.fuzzyThresholdLong ?? FUZZY_THRESHOLD_LONG,
 		fuzzyThresholdShort: options?.fuzzyThresholdShort ?? FUZZY_THRESHOLD_SHORT,
 		shortLongSplit: options?.shortLongSplit ?? SHORT_LONG_SPLIT,
-		maxFolds: options?.maxFolds ?? Number.POSITIVE_INFINITY,
-		maxComparisons: options?.maxComparisons ?? Number.POSITIVE_INFINITY,
 		chunkSize: options?.chunkSize ?? CHUNK_SIZE,
 		yieldToHost: options?.yieldToHost ?? defaultYield,
 		skipUnreachable: options?.skipUnreachable ?? true,
@@ -375,10 +364,10 @@ function skipUnreachable(run: Run, a: string, b: string, bar: number): boolean {
  * (`positionalThreshold`) rather than running separate positional/fuzzy tiers — every same-kind
  * candidate in the scope is already as eligible as a real anchor's "same position" set would be,
  * since there is no position signal available to narrow it further. Not routed through
- * `ComparisonBudget`: like the parent-chain tiebreak elsewhere in this file, resolving an
+ * `ComparisonCounter`: like the parent-chain tiebreak elsewhere in this file, resolving an
  * ancestor's own identity is a prerequisite for *finding* a stored anchor's scope, not one of
- * that anchor's own tier-2/tier-3 comparisons, so these calls aren't counted toward the
- * comparisons limit. They do count as work for pacing. */
+ * that anchor's own tier-2/tier-3 comparisons, so these calls aren't counted by `chunkSize`.
+ * They do count as work for pacing. */
 async function resolveAncestorMatch(run: Run, ref: AnchorParentRef, scope: string): Promise<number | null> {
 	const exact = run.index.sameText(scope, ref.kind, ref.text);
 	if (exact.length === 1) return exact[0];
@@ -530,27 +519,18 @@ async function runExactTier(run: Run, pending: PendingAnchor[], consumed: boolea
 	return pending.filter((p) => !resolvedStoredIdx.has(p.index));
 }
 
-/** The counted, limited source of `similarity()` scores for tiers 2 and 3. Returns `null` once
- * the limit is reached; callers must stop offering further candidates to that anchor once they
- * see `null`. */
-class ComparisonBudget {
+/** The counted source of `similarity()` scores for tiers 2 and 3. */
+class ComparisonCounter {
 	private count = 0;
-	exhausted: boolean;
 
 	constructor(
-		private readonly max: number,
 		private readonly chunkSize: number,
 		private readonly yieldToHost: () => Promise<void> | void,
-	) {
-		this.exhausted = max <= 0;
-	}
+	) {}
 
-	async score(run: Run, textA: string, textB: string): Promise<number | null> {
-		if (this.exhausted) return null;
-
+	async score(run: Run, textA: string, textB: string): Promise<number> {
 		const value = compare(run, textA, textB);
 		this.count++;
-		if (this.count >= this.max) this.exhausted = true;
 		if (this.count % this.chunkSize === 0) await this.yieldToHost();
 		return value;
 	}
@@ -589,7 +569,7 @@ async function breakTieByChain<T>(run: Run, tied: T[], chainTextFor: (item: T) =
 	let bestChainScore = Number.NEGATIVE_INFINITY;
 	let winners: T[] = [];
 	for (const item of tied) {
-		// Not counted toward the comparisons limit — this is a tiebreak over already-tied text
+		// Not counted by `chunkSize` — this is a tiebreak over already-tied text
 		// scores, not a tier-2/tier-3 eligibility comparison (see the file comment).
 		const chainScore = compare(run, fixedChainText, chainTextFor(item));
 		if (chainScore > bestChainScore + TIE_EPSILON) {
@@ -634,14 +614,14 @@ async function runScoredTier(
 	eligible: (anchor: Anchor, candidate: Anchor) => boolean,
 	thresholdFor: (anchor: Anchor, candidate: Anchor) => number,
 	tier: "positional" | "fuzzy",
-	budget: ComparisonBudget,
+	counter: ComparisonCounter,
 ): Promise<PendingAnchor[]> {
 	const { stored, candidates, meter } = run;
 	let remaining = pending;
 	/** Per anchor index: the candidates that reached their bar, once all have been looked at. */
 	const scoredMemo = new Map<number, ScoredCandidate[]>();
 
-	while (remaining.length > 0 && !budget.exhausted) {
+	while (remaining.length > 0) {
 		const perAnchorScored: ScoredCandidate[][] = [];
 
 		for (const p of remaining) {
@@ -651,22 +631,17 @@ async function runScoredTier(
 			let scored = scoredMemo.get(p.index)?.filter((s) => !consumed[s.candidateIdx]);
 			if (scored === undefined) {
 				scored = [];
-				let complete = true;
 				for (const c of pool) {
 					if (!open(c)) continue;
 					const candidate = candidates[c];
 					const bar = thresholdFor(anchor, candidate);
 					if (!skipUnreachable(run, anchor.text, candidate.text, bar)) {
-						const score = await budget.score(run, anchor.text, candidate.text);
-						if (score === null) {
-							complete = false; // the budget's own exhausted-check, not a redundant pre-check here
-							break;
-						}
+						const score = await counter.score(run, anchor.text, candidate.text);
 						if (score >= bar) scored.push({ candidateIdx: c, score });
 					}
 					if (meter.due) await meter.pause();
 				}
-				if (complete) scoredMemo.set(p.index, scored);
+				scoredMemo.set(p.index, scored);
 			} else {
 				meter.add(BLOCK_UNITS);
 				if (meter.due) await meter.pause();
@@ -726,7 +701,7 @@ function fuzzyThreshold(anchorText: string, candidateText: string, opts: Resolve
 /**
  * Matches every anchor in `stored` against `candidates`, returning one result per stored anchor
  * in input order. Never throws, including on empty `stored`, empty `candidates`, or both (C24).
- * See the file comment for the scoping, tiering, ambiguity, limit and pacing rules.
+ * See the file comment for the scoping, tiering, ambiguity and pacing rules.
  */
 export async function matchAnchors(
 	stored: Anchor[],
@@ -736,13 +711,6 @@ export async function matchAnchors(
 	const opts = resolveOptions(options);
 	const results: MatchResult[] = stored.map((): MatchResult => ({ tier: "none", reason: "no-candidate" }));
 	if (stored.length === 0) return results;
-
-	// At most `maxFolds` stored anchors are processed at all, in stored order.
-	const cappedCount = Math.min(stored.length, Math.max(0, opts.maxFolds));
-	for (let i = cappedCount; i < stored.length; i++) {
-		results[i] = { tier: "none", reason: "capped" };
-	}
-	if (cappedCount === 0) return results;
 
 	const consumed = new Array<boolean>(candidates.length).fill(false);
 	const reasonHint = new Map<number, NoMatchReason>();
@@ -758,7 +726,7 @@ export async function matchAnchors(
 	};
 
 	let pending: PendingAnchor[] = [];
-	for (let i = 0; i < cappedCount; i++) {
+	for (let i = 0; i < stored.length; i++) {
 		const { scope, fallback } = await scopeFor(run, stored[i].parentChain);
 		pending.push({ index: i, scope, fallback });
 		meter.add(BLOCK_UNITS);
@@ -768,7 +736,7 @@ export async function matchAnchors(
 	pending = await runExactTier(run, pending, consumed, results);
 	if (pending.length === 0) return results;
 
-	const budget = new ComparisonBudget(opts.maxComparisons, opts.chunkSize, opts.yieldToHost);
+	const counter = new ComparisonCounter(opts.chunkSize, opts.yieldToHost);
 
 	pending = await runScoredTier(
 		run,
@@ -780,10 +748,10 @@ export async function matchAnchors(
 		() => true,
 		() => opts.positionalThreshold,
 		"positional",
-		budget,
+		counter,
 	);
 
-	if (pending.length > 0 && !budget.exhausted) {
+	if (pending.length > 0) {
 		pending = await runScoredTier(
 			run,
 			pending,
@@ -796,14 +764,12 @@ export async function matchAnchors(
 			(anchor, candidate) => !(candidate.siblingIndex === anchor.siblingIndex && candidate.indent === anchor.indent),
 			(anchor, candidate) => fuzzyThreshold(anchor.text, candidate.text, opts),
 			"fuzzy",
-			budget,
+			counter,
 		);
 	}
 
 	for (const p of pending) {
-		results[p.index] = budget.exhausted
-			? { tier: "none", reason: "capped" }
-			: { tier: "none", reason: reasonHint.get(p.index) ?? "no-candidate" };
+		results[p.index] = { tier: "none", reason: reasonHint.get(p.index) ?? "no-candidate" };
 	}
 
 	return results;

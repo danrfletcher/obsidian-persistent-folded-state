@@ -10,7 +10,7 @@
  * leave it out" — it never substitutes a different candidate or reconsiders which tier won.
  * Every reason an anchor is left out is one the matcher or the caller already decided, not a new
  * one invented here:
- *  - `match.tier === "none"` (no candidate, below threshold, ambiguous or capped — the matcher's
+ *  - `match.tier === "none"` (no candidate, below threshold or ambiguous — the matcher's
  *    own G4/E2/E6 decision) — F4/G15: a block absent from the map, or one the matcher couldn't
  *    confidently place, is never folded.
  *  - the matched candidate's current line range collapsed to a single line (G2/G3's "no longer

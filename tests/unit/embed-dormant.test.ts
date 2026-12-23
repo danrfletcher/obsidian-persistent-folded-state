@@ -17,7 +17,6 @@ import { planEmbedPass } from "../../src/embed-anchor-dormancy";
 import { EmbedDormancyTracker, HEADING_RENAME_GRACE_MS, classifyEmbedRecord } from "../../src/embed-dormancy";
 import { expireEmbedRecords, isEmbedDormancyExpired, isValidDormantSince, nextEmbedDormancy } from "../../src/embed-dormant";
 import type { EmbedDormancyAction, EmbedPresence } from "../../src/embed-dormant";
-import { HostComparisonBudget } from "../../src/embed-rematch";
 import { sliceEmbed } from "../../src/embed-slice";
 import type { EmbedFoldRecord, StoredAnchor } from "../../src/types";
 
@@ -400,7 +399,7 @@ function asStored(anchor: Anchor, since?: number): StoredAnchor {
 
 const yieldNow = (): void => undefined;
 const pass = (rec: EmbedFoldRecord | undefined, now: number, over: Partial<Parameters<typeof planEmbedPass>[0]> = {}) =>
-	planEmbedPass({ record: rec, sliceHash: SLICE_HASH, candidates: CANDIDATES, budget: new HostComparisonBudget(), yieldToHost: yieldNow, now, ...over });
+	planEmbedPass({ record: rec, sliceHash: SLICE_HASH, candidates: CANDIDATES, yieldToHost: yieldNow, now, ...over });
 
 describe("planEmbedPass: a fold with no confident match goes dormant, then is retried (G14)", () => {
 	const unmatched = parseAnchor({ kind: "task", indent: 0, text: "zebra migration patterns", siblingIndex: 0, parentChain: [] }) as Anchor;
@@ -490,33 +489,29 @@ describe("planEmbedPass: a fold with no confident match goes dormant, then is re
 	});
 });
 
-describe("planEmbedPass: caps and budget keep stored entries (E7)", () => {
-	const second = chapterBlock!.anchor;
+describe("planEmbedPass: every stored fold is looked for", () => {
+	const unmatched = (text: string): Anchor => ({ kind: "task", indent: 0, text, siblingIndex: 0, parentChain: [] });
 
-	it("folds beyond the per-embed cap are kept as stored, not made dormant", async () => {
-		const rec = record({ subpath: "", contentHash: "old", folds: [asStored(lesson8Block!.anchor), asStored(second)] });
-		const out = await pass(rec, T0, { matcherOptions: { maxFolds: 1 } });
-		expect(out.update?.dormant ?? []).toEqual([]);
-		expect(out.update?.folds ?? rec.folds).toHaveLength(2);
+	it("every unmatched active fold goes dormant", async () => {
+		const gone = Array.from({ length: 600 }, (_, i) => unmatched(`zebra migration patterns ${i}`));
+		const rec = record({ subpath: "", contentHash: "old", folds: [asStored(lesson8Block!.anchor), ...gone.map((a) => asStored(a))] });
+		const out = await pass(rec, T0);
+		expect(out.update?.folds).toEqual([lesson8Block!.anchor]);
+		expect(out.update?.dormant).toEqual(gone.map((a) => ({ ...a, dormantSince: T0 })));
 	});
 
-	it("with the host budget spent, nothing is placed, nothing goes dormant and the record is not changed", async () => {
-		const budget = new HostComparisonBudget(0);
-		const unmatched = { kind: "task", indent: 0, text: "zebra migration patterns", siblingIndex: 0, parentChain: [] };
-		const rec = record({ subpath: "", contentHash: "old", folds: [asStored(lesson8Block!.anchor), asStored(unmatched as unknown as Anchor)], dormant: [asStored(second, T0)] });
-		const out = await pass(rec, T0 + 1000, { budget });
-		expect(out.budgetExhausted).toBe(true);
-		expect(out.update).toBeNull();
-	});
-
-	it("the retry draws on the same budget as the active re-match and yields to the host between chunks", async () => {
-		const budget = new HostComparisonBudget();
+	it("the second, dormant-only matcher call uses the same yield hook", async () => {
+		// A dormant anchor that misses beside an active fold that matches: it is asked about again.
+		const rec = record({ subpath: "", contentHash: "old", folds: [asStored(lesson8Block!.anchor)], dormant: [asStored(unmatched("zebra migration patterns"), T0)] });
+		const calls: number[] = [];
 		let yields = 0;
-		const unmatched = { kind: "task", indent: 0, text: "zebra migration patterns", siblingIndex: 0, parentChain: [] };
-		const rec = record({ subpath: "", contentHash: "old", folds: [], dormant: [asStored(unmatched as unknown as Anchor, T0), asStored(second, T0)] });
-		await pass(rec, T0, { budget, yieldToHost: () => void yields++, matcherOptions: { chunkSize: 1 } });
-		expect(budget.remaining).toBeLessThan(budget.total);
-		expect(yields).toBeGreaterThan(0);
+		const checkStopped = (): void => void calls.push(yields);
+		await pass(rec, T0, { yieldToHost: () => void yields++, checkStopped, matcherOptions: { workUnitsPerYield: 1 } });
+		// `checkStopped` runs when a match starts and after each of its yields, so two starts are
+		// the only calls that follow no new yield.
+		const starts = calls.flatMap((n, i) => (i === 0 || calls[i - 1] === n ? [i] : []));
+		expect(starts).toHaveLength(2);
+		expect(calls.length - 1).toBeGreaterThan(starts[1]); // the second match yielded too
 	});
 });
 

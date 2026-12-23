@@ -145,7 +145,7 @@ export interface EditorWatcherDeps {
 	/** Overridable only for tests (fake timers); defaults to the real `window`. */
 	window?: Window;
 	/** Passed through to the matcher for the restore pass (PR-5); overridable only for tests
-	 * (e.g. to set limits or thresholds, or to spy on `yieldForWork`). */
+	 * (e.g. to set thresholds, or to spy on `yieldForWork`). */
 	matcherOptions?: MatcherOptions;
 	/** PR-6 (G6): clock passed through to `restoreSettledChange`'s dormant handling. Defaults to
 	 * `Date.now`; overridable so a test can drive dormancy/expiry with a fake clock. */

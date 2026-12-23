@@ -51,7 +51,7 @@ import type { EmbedCapability, EmbedHostModeId, EmbedKind } from "./embed-capabi
 import { detectEmbedHost } from "./embed-host";
 import type { EmbedHost } from "./embed-host";
 import { findEmbeds, parseEmbedLinktext } from "./embed-key";
-import { HostComparisonBudget, planEmbedRematch } from "./embed-rematch";
+import { planEmbedRematch } from "./embed-rematch";
 import { sliceEmbed } from "./embed-slice";
 import { normalizeText } from "./normalize";
 import type { EmbedFoldRecord, EmbedIdentity, EmbedLinkId, StoredAnchor } from "./types";
@@ -656,7 +656,6 @@ export class EmbedFoldRecorder {
 			storedHash: existing.contentHash,
 			sliceHash: resolved.sliceHash,
 			candidates: buildAnchors(resolved.sliceText),
-			budget: new HostComparisonBudget(),
 			yieldToHost: () => new Promise<void>((resolve) => window.setTimeout(resolve, 0)),
 		});
 		// Read again: the restore may have refreshed the record while the planner was yielding.
