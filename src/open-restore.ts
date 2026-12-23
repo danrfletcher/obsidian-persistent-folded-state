@@ -17,9 +17,11 @@
  * a different file — either way, the entry the store already has for `path` (as opposed to no
  * entry at all, which stays `src/editor-watcher.ts`'s E5/G15 job) is what's being reconciled.
  *
- * G8 (content-hash comparison on open): `needsRematchOnOpen` (src/vault-lifecycle.ts) is the
- * whole decision. Hash unchanged — the text as opened is byte-identical (modulo line-ending
- * normalisation — see `hashText`) to what was last stored — and `applyStoredFoldsVerbatim` runs:
+ * G8 (content-hash comparison on open): `needsRematchOnOpen` (src/vault-lifecycle.ts) says whether
+ * the text changed. Hash unchanged — the text as opened is byte-identical (modulo line-ending
+ * normalisation — see `hashText`) to what was last stored — and every stored key names a block
+ * (`everyKeyNamesABlock`; a record stored under an older identity may not), and
+ * `applyStoredFoldsVerbatim` runs:
  * no matcher call at all, just the stored anchors looked up by exact `anchorKey` against fresh
  * candidates built from this same (unchanged) text, folding (idempotently) whichever aren't
  * already live. Obsidian's own native per-session fold restore is never touched in this branch —
@@ -29,7 +31,7 @@
  * even if the first pane's own `restoreOnOpen` call (same path, same content, both unchanged)
  * already finished first.
  *
- * Hash changed — re-match and re-apply through the same pattern PR-5's own
+ * Hash changed, or a stored key names no block — re-match and re-apply through the same pattern PR-5's own
  * `restoreSettledChange` already established (one shared `matchAnchors` call covering the active
  * *and* still-fresh dormant anchors together, R1's "never-break rule 4" candidate-claiming,
  * `planRestore` for the idempotent/G13-cursor decision, bookkeeping applied as a delta against a
@@ -39,7 +41,7 @@
  * that pattern, against the CM6 state a freshly-constructed `EditorView` already has rather than
  * a transaction's settled text.
  *
- * E4 (replacing, not just adding to, native restore): the one thing this file's hash-changed
+ * E4 (replacing, not just adding to, native restore): the one thing this file's re-match
  * branch does that `restoreSettledChange` never needs to is explicitly *unfold* something.
  * `liveFoldedLineRanges` is read once, synchronously, before anything else, to capture whatever
  * Obsidian's own native restore has applied to this fresh pane *so far* (T13 — real Obsidian can
@@ -174,8 +176,10 @@ function unfoldEffectFor(view: EditorView, range: LineRange): ReturnType<typeof 
 }
 
 function dispatchFoldAndUnfold(view: EditorView, toFold: readonly LineRange[], toUnfold: readonly LineRange[]): void {
+	// CM6 adds the folds of one transaction as given, and throws unless they are in document
+	// order. The stored list is in the order the user folded, so they are sorted here.
 	const effects = [
-		...toFold.map((range) => foldEffectFor(view, range)),
+		...[...toFold].sort((a, b) => a.startLine - b.startLine).map((range) => foldEffectFor(view, range)),
 		...toUnfold.map((range) => unfoldEffectFor(view, range)),
 	].filter((effect): effect is NonNullable<typeof effect> => effect !== null);
 	if (effects.length === 0) return;
@@ -503,13 +507,21 @@ function scheduleNativeRestoreGuard(
 	onLayoutReady?.(check);
 }
 
-/** G8 (hash unchanged): applies `folds` as stored, with no matching at all — content is
- * byte-identical to what was last stored, so every stored anchor's `anchorKey` necessarily maps
- * 1:1 onto a candidate built fresh from this same text. Only ever folds (idempotently); never
+/** True when the `anchorKey` of every well-formed stored fold is the key of one of `candidates`.
+ * An entry that is not a well-formed anchor names nothing either way and is not counted. */
+function everyKeyNamesABlock(folds: readonly StoredAnchor[], candidates: readonly AnchoredBlock[]): boolean {
+	const keys = new Set(candidates.map((c) => anchorKey(c.anchor)));
+	return folds.every((raw) => {
+		const anchor = parseAnchor(raw);
+		return anchor === null || keys.has(anchorKey(anchor));
+	});
+}
+
+/** G8 (hash unchanged, every stored key names a block): applies `folds` as stored, with no
+ * matching at all, by looking each up among `candidates`, the blocks of the pane's text. Only ever folds (idempotently); never
  * unfolds anything Obsidian's own native restore already applied (E4's "native restore is left
  * alone" for the unchanged case). */
-function applyStoredFoldsVerbatim(view: EditorView, folds: readonly StoredAnchor[]): void {
-	const candidates = buildAnchors(view.state.doc.toString());
+function applyStoredFoldsVerbatim(view: EditorView, folds: readonly StoredAnchor[], candidates: readonly AnchoredBlock[]): void {
 	const rangeByKey = new Map<string, LineRange>();
 	for (const candidate of candidates) {
 		if (isFoldable(candidate.range)) rangeByKey.set(anchorKey(candidate.anchor), candidate.range);
@@ -565,12 +577,16 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 			diagnosticEntry({ path, pass: "native-guard", outcome, editorLen, diskLen: deps.diskLen, before: was, after: now }),
 		);
 	if (!needsRematchOnOpen(record.contentHash, currentHash)) {
-		applyStoredFoldsVerbatim(view, record.folds);
-		logPass("applied");
-		return;
+		const unchanged = buildAnchors(view.state.doc.toString());
+		if (everyKeyNamesABlock(record.folds, unchanged)) {
+			applyStoredFoldsVerbatim(view, record.folds, unchanged);
+			logPass("applied");
+			return;
+		}
 	}
 
-	// G8 (hash differs): the file changed while it was closed. Captured before anything else
+	// G8 (the hash differs, or a stored key names no block): the stored folds have to be matched
+	// again. Captured before anything else
 	// touches the view — this reflects whatever Obsidian's own native restore has applied *so
 	// far*, not necessarily all of it (T1: scheduleNativeRestoreGuard re-checks this later).
 	const nativeFolded = liveFoldedLineRanges(view.state);

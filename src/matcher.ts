@@ -8,6 +8,12 @@
  * outside a stored anchor's matched parent is the G14 file-wide fallback, taken only when the
  * parent itself has no match.
  *
+ * Before any tier, every stored anchor whose full identity (`anchorKey`: kind, indent, sibling
+ * index, text, the whole parent chain and order number) names a block is paired with it, one block
+ * each, as an exact match (`pairByKey`). The order of the stored list does not matter, and no tier
+ * can take that block from it. Only the anchors left over go through the rules below, against the
+ * blocks left over.
+ *
  * Tiers run over *all* anchors in turn — every anchor's exact-text attempt first, then every
  * anchor's positional attempt, then every anchor's fuzzy attempt (G4, C9) — so a fuzzy match can
  * never take a candidate that another anchor already claimed exactly or positionally.
@@ -74,7 +80,7 @@
  *    `YIELD_EVERY_WORK_UNITS` have gone by.
  */
 import * as similarityModule from "./similarity";
-import type { Anchor, AnchorParentRef } from "./anchors";
+import { anchorKey, type Anchor, type AnchorParentRef } from "./anchors";
 
 export type MatchTier = "exact" | "positional" | "fuzzy";
 export type NoMatchReason = "no-candidate" | "below-threshold" | "ambiguous";
@@ -433,6 +439,39 @@ interface PendingAnchor {
 	fallback: boolean;
 }
 
+/** Pairs each stored anchor with the block that has its full identity (`anchorKey`), one block
+ * each, and returns the indexes into `stored` of the anchors that found none. No `similarity()`
+ * call. */
+async function pairByKey(
+	stored: Anchor[],
+	candidates: Anchor[],
+	consumed: boolean[],
+	results: MatchResult[],
+	meter: WorkMeter,
+): Promise<number[]> {
+	const byKey = new Map<string, number[]>();
+	// Filled last-first, so `pop` gives document order.
+	for (let i = candidates.length - 1; i >= 0; i--) {
+		append(byKey, anchorKey(candidates[i]), i);
+		meter.add(BLOCK_UNITS);
+		if (meter.due) await meter.pause();
+	}
+
+	const unpaired: number[] = [];
+	for (let i = 0; i < stored.length; i++) {
+		const target = byKey.get(anchorKey(stored[i]))?.pop();
+		if (target === undefined) {
+			unpaired.push(i);
+		} else {
+			consumed[target] = true;
+			results[i] = { tier: "exact", target };
+		}
+		meter.add(BLOCK_UNITS);
+		if (meter.due) await meter.pause();
+	}
+	return unpaired;
+}
+
 /** Tier 1 (G4 exact, E1 duplicates): groups unresolved stored anchors and unconsumed candidates
  * sharing one (scope, normalized text, kind) and pairs them by order: within a group, a stored
  * duplicate is first paired with the candidate duplicate at the *same* `siblingIndex` (an
@@ -453,8 +492,8 @@ async function runExactTier(run: Run, pending: PendingAnchor[], consumed: boolea
 		const anchor = stored[p.index];
 		const groupKey = `${chainKey(anchor)}\u0000${anchor.kind}\u0000${anchor.text}`;
 		// Every member of a group shares the same (chainKey, kind, text), so any member's own
-		// scope holds the same candidate set — looked up once per group. Nothing is consumed yet
-		// (that only happens once every group has been built, below).
+		// scope holds the same candidate set — looked up once per group. Blocks `pairByKey` already
+		// took are in that set and are left out when the group is paired, below.
 		let group = groups.get(groupKey);
 		if (group === undefined) {
 			group = { storedIdxs: [], candidateIdxs: run.index.sameText(p.scope, anchor.kind, anchor.text), fallback: p.fallback };
@@ -480,13 +519,14 @@ async function runExactTier(run: Run, pending: PendingAnchor[], consumed: boolea
 			continue;
 		}
 
+		const free = group.candidateIdxs.filter((c) => !consumed[c]);
 		const pairs = new Map<number, number>(); // storedIdx -> candidateIdx
 		const usedCandidates = new Set<number>();
 
 		// The candidates of each sibling index, held last-first so `pop` gives document order.
 		const bySibling = new Map<number, number[]>();
-		for (let i = group.candidateIdxs.length - 1; i >= 0; i--) {
-			const c = group.candidateIdxs[i];
+		for (let i = free.length - 1; i >= 0; i--) {
+			const c = free[i];
 			append(bySibling, candidates[c].siblingIndex, c);
 		}
 
@@ -501,7 +541,7 @@ async function runExactTier(run: Run, pending: PendingAnchor[], consumed: boolea
 		const leftoverStored = group.storedIdxs
 			.filter((i) => !pairs.has(i))
 			.sort((a, b) => stored[a].siblingIndex - stored[b].siblingIndex);
-		const leftoverCandidates = group.candidateIdxs
+		const leftoverCandidates = free
 			.filter((c) => !usedCandidates.has(c))
 			.sort((a, b) => candidates[a].siblingIndex - candidates[b].siblingIndex);
 		const n = Math.min(leftoverStored.length, leftoverCandidates.length);
@@ -715,6 +755,9 @@ export async function matchAnchors(
 	const consumed = new Array<boolean>(candidates.length).fill(false);
 	const reasonHint = new Map<number, NoMatchReason>();
 	const meter = new WorkMeter(opts.workUnitsPerYield, opts.yieldForWork);
+	const unpaired = await pairByKey(stored, candidates, consumed, results, meter);
+	if (unpaired.length === 0) return results;
+
 	const run: Run = {
 		stored,
 		candidates,
@@ -726,7 +769,7 @@ export async function matchAnchors(
 	};
 
 	let pending: PendingAnchor[] = [];
-	for (let i = 0; i < stored.length; i++) {
+	for (const i of unpaired) {
 		const { scope, fallback } = await scopeFor(run, stored[i].parentChain);
 		pending.push({ index: i, scope, fallback });
 		meter.add(BLOCK_UNITS);

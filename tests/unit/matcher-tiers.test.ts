@@ -215,3 +215,49 @@ describe("G4 C11: the plan fixture (Draft proposal -> Draft proposal v2)", () =>
 		expect(results[0].tier).toBe("fuzzy");
 	});
 });
+
+
+describe("full keys pair first (every part of a block's identity)", () => {
+	const day = ["## Monday", "- stretch", "  - ten minutes"];
+	// Two same-text items under different parents, and two more under a repeated parent.
+	const text = [...day, ...day, "## Tuesday", "- stretch", "  - ten minutes"].join("\n");
+	const items = anchorsFrom(text).filter((a) => a.text === "stretch");
+	const candidates = anchorsFrom(text);
+	const targets = items.map((item) => candidates.findIndex((c) => JSON.stringify(c) === JSON.stringify(item)));
+
+	it.each([
+		["document order", [0, 1, 2]],
+		["reverse order", [2, 1, 0]],
+	])("gives each stored fold its own block with the stored list in %s, with no similarity() call", async (_label, order) => {
+		const spy = vi.spyOn(similarityModule, "similarity");
+		const results = await matchAnchors(
+			order.map((i) => items[i]),
+			candidates,
+		);
+		expect(results).toEqual(order.map((i) => ({ tier: "exact", target: targets[i] })));
+		expect(new Set(targets).size).toBe(3);
+		expect(spy).not.toHaveBeenCalled();
+	});
+
+	// The stale anchor's chain names a heading that is gone, so it falls back to a file-wide
+	// search, where the only same-text block is the one the other anchor names exactly.
+	const only = anchorsFrom("## Tuesday\n- stretch\n  - ten minutes").filter((a) => a.text === "stretch");
+	const stale = { ...only[0], parentChain: [{ kind: "heading" as const, text: "zzz gone" }] };
+
+	it.each([
+		["first", [stale, only[0]], 1],
+		["last", [only[0], stale], 0],
+	])("keeps a block for the fold that names it when a stale fold listed %s would reach it too", async (_label, stored, exactAt) => {
+		const results = await matchAnchors(stored, anchorsFrom("## Tuesday\n- stretch\n  - ten minutes"));
+		expect(results[exactAt]).toEqual({ tier: "exact", target: 1 });
+		expect(results[1 - exactAt]).toMatchObject({ tier: "none" });
+	});
+
+	it("never offers a taken block again to a later tier under the same real parent", async () => {
+		const before = anchorsFrom("- stretch\n  - ten minutes\n- stretch\n  - ten minutes").filter((a) => a.text === "stretch");
+		const after = anchorsFrom("- stretch\n  - ten minutes");
+		const results = await matchAnchors([before[1], before[0]], after);
+		expect(results[1]).toEqual({ tier: "exact", target: 0 });
+		expect(results[0]).toMatchObject({ tier: "none" });
+	});
+});

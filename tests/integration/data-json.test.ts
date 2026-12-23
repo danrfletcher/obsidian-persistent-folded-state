@@ -12,6 +12,9 @@ import { FoldStore } from "../../src/fold-store";
 import { legacyLoadThenSave } from "../fixtures/legacy-sanitise-0.1.1";
 import { seedData, SEED_EMBEDS, SEED_FILES } from "../fixtures/embed-seed";
 import { buildAnchors } from "../../src/anchors";
+import { EditorState } from "@codemirror/state";
+import { codeFolding, foldEffect } from "@codemirror/language";
+import { recordFoldEffects } from "../../src/fold-recorder";
 import { sliceEmbed } from "../../src/embed-slice";
 import * as similarityModule from "../../src/similarity";
 import type { EmbedFoldRecord, StoredAnchor } from "../../src/types";
@@ -417,4 +420,84 @@ describe("data.json integration: a re-matched embed record (ticket warkworth-21,
 		expect(JSON.parse(await readFile(dataPath, "utf8"))).toEqual(JSON.parse(original));
 		expect(await readFile(dataPath, "utf8")).not.toContain("embeds");
 	}, 20_000);
+});
+
+describe("data.json integration: a 0.2.2 file and fold identity", () => {
+	const NOW = 5_000_000;
+	const TEXT = ["## Monday", "- stretch", "  - ten minutes", "## Tuesday", "- stretch", "  - ten minutes"].join("\n");
+	const [monday, tuesday] = buildAnchors(TEXT)
+		.filter((b) => b.anchor.text === "stretch")
+		.map((b) => b.anchor);
+	const stored = (anchor: object): StoredAnchor => anchor as unknown as StoredAnchor;
+	const dormant = (anchor: object): StoredAnchor => stored({ ...anchor, dormantSince: NOW - 60_000 });
+
+	/** As 0.2.2 wrote it: version 1, no `order` anywhere. */
+	const clean = {
+		version: 1,
+		files: {
+			"Tasks.md": { contentHash: "t", folds: [stored(monday)], dormant: [dormant(tuesday)] },
+			"Other.md": { contentHash: "o", folds: [stored(monday), stored(tuesday)], dormant: [] },
+		},
+		embeds: [{ host: "Host.md", target: "Tasks.md", subpath: "", occurrence: 0, contentHash: "e", folds: [stored(tuesday)], dormant: [dormant(monday)] }],
+	};
+
+	it("E11: loads with the same counts, no saveData call and no log line", async () => {
+		const { dataPath, loadData, saveData } = await makeTempVault();
+		await writeFile(dataPath, JSON.stringify(clean), "utf8");
+		const save = vi.fn(saveData);
+		const log = vi.fn();
+		const store = new FoldStore({ loadData, saveData: save, now: () => NOW, diagnosticLog: log });
+		await store.load();
+		await store.flush();
+
+		expect(store.size).toBe(2);
+		expect(store.get("Tasks.md")).toEqual(clean.files["Tasks.md"]);
+		expect(store.get("Other.md")).toEqual(clean.files["Other.md"]);
+		expect(store.embedRecords()).toEqual(clean.embeds);
+		expect(save).not.toHaveBeenCalled();
+		expect(log).not.toHaveBeenCalled();
+	});
+
+	it("F5: version stays 1 and only the entry a fold writes gains `order`", async () => {
+		const { dataPath, loadData, saveData } = await makeTempVault();
+		await writeFile(dataPath, JSON.stringify(clean), "utf8");
+		const store = new FoldStore({ loadData, saveData, now: () => NOW });
+		await store.load();
+
+		const text = [TEXT, "## Tuesday", "- stretch", "  - ten minutes"].join("\n");
+		const state = EditorState.create({ doc: text, extensions: [codeFolding()] });
+		const from = state.doc.line(8).to;
+		recordFoldEffects(store, "Other.md", state.update({ effects: foldEffect.of({ from, to: state.doc.line(9).to }) }));
+		await store.flush();
+
+		const onDisk = JSON.parse(await readFile(dataPath, "utf8"));
+		expect(onDisk.version).toBe(1);
+		expect(onDisk.files["Tasks.md"]).toEqual(clean.files["Tasks.md"]);
+		expect(onDisk.files["Other.md"].folds).toEqual([monday, tuesday, { ...tuesday, order: 1 }]);
+		expect(onDisk.embeds).toEqual(clean.embeds);
+	});
+
+	it("a valid `order` survives save and load; a malformed one reads as 0 and keeps its entry (active and dormant)", async () => {
+		const { dataPath, loadData, saveData } = await makeTempVault();
+		const orders = [2, -1, 1.5, "2", null, Number.NaN];
+		// Distinct texts, so that entries whose order reads as 0 are still different anchors.
+		const active = orders.map((order, i) => stored({ ...monday, text: `active ${i}`, order }));
+		const aside = orders.map((order, i) => stored({ ...monday, text: `aside ${i}`, order, dormantSince: NOW - 1 }));
+		const raw = { version: 1, files: { "Tasks.md": { contentHash: "t", folds: active, dormant: aside } } };
+		// NaN has no JSON form (it is written as null), so this file is handed over as an object.
+		const first = new FoldStore({ loadData: async () => raw, saveData, now: () => NOW });
+		await first.load();
+		first.set("Tasks.md", first.get("Tasks.md")!);
+		await first.flush();
+		const second = new FoldStore({ loadData, saveData, now: () => NOW });
+		await second.load();
+
+		const onDisk = JSON.parse(await readFile(dataPath, "utf8"));
+		for (const record of [onDisk.files["Tasks.md"], second.get("Tasks.md")!]) {
+			for (const list of [record.folds, record.dormant] as { order?: number }[][]) {
+				expect(list).toHaveLength(orders.length);
+				expect(list.map((a) => a.order)).toEqual([2, undefined, undefined, undefined, undefined, undefined]);
+			}
+		}
+	});
 });

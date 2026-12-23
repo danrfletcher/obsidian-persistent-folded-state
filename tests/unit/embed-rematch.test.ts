@@ -7,6 +7,7 @@
  * about the thresholds and not about how two crafted strings happen to score.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as anchorsModule from "../../src/anchors";
 import { buildAnchors } from "../../src/anchors";
 import type { Anchor } from "../../src/anchors";
 import { HostMatchQueue, planEmbedRematch } from "../../src/embed-rematch";
@@ -288,4 +289,46 @@ describe("pacing: the matcher yields to the host by work done", () => {
 		expect(yields).toBeGreaterThanOrEqual(5);
 		expect(yields).toBeLessThan(60);
 	}, 60_000);
+});
+
+describe("same-text folds are told apart by their full place", () => {
+	const day = (name: string): string[] => [`## ${name}`, "- [ ] stretch", "  - [ ] ten minutes"];
+
+	it.each([
+		["under two parents", [...day("Monday"), ...day("Tuesday")]],
+		["under repeated parents", [...day("Monday"), ...day("Monday")]],
+	])("places two same-text folds %s on their own blocks without the matcher", async (_label, lines) => {
+		const slice = lines.join("\n");
+		const candidates = buildAnchors(slice);
+		const at = candidates.flatMap((c, i) => (c.anchor.text === "stretch" ? [i] : []));
+		expect(at).toHaveLength(2);
+		const spy = vi.spyOn(similarityModule, "similarity");
+		for (const order of [at, [...at].reverse()]) {
+			const out = await planEmbedRematch({
+				stored: order.map((i) => candidates[i].anchor),
+				storedHash: hashText(slice),
+				sliceHash: hashText(slice),
+				candidates,
+				yieldToHost: () => undefined,
+			});
+			expect(out.usedMatcher).toBe(false);
+			expect(out.matches).toEqual(order.map((target) => ({ tier: "exact", target })));
+			expect(out.update).toBeNull();
+		}
+		expect(spy).not.toHaveBeenCalled();
+	});
+});
+
+describe("an unchanged slice is placed without comparing every fold with every block", () => {
+	it("builds one key per block and one per stored fold", async () => {
+		const slice = tasks(Array.from({ length: 200 }, (_, i) => `item ${i}`));
+		const candidates = buildAnchors(slice);
+		// Stored last-first, the worst order for a scan.
+		const stored = candidates.map((c) => c.anchor).reverse();
+		const keys = vi.spyOn(anchorsModule, "anchorKey");
+		const out = await planEmbedRematch({ stored, storedHash: hashText(slice), sliceHash: hashText(slice), candidates, yieldToHost: () => undefined });
+		expect(out.usedMatcher).toBe(false);
+		expect(out.matches.map((m) => (m.tier === "none" ? -1 : m.target))).toEqual(stored.map((_, i) => stored.length - 1 - i));
+		expect(keys).toHaveBeenCalledTimes(candidates.length + stored.length);
+	});
 });

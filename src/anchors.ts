@@ -1,6 +1,7 @@
 /**
  * The pure anchor builder (PR-3). Given a note's full text, returns every foldable block as an
- * `Anchor` (structural identity: kind, indent, normalized text, sibling index, parent chain)
+ * `Anchor` (structural identity: kind, indent, normalized text, sibling index, parent chain and,
+ * among blocks equal in all of those, an order number)
  * paired with the line range it covers. No Obsidian, CodeMirror, DOM, file or network imports —
  * text in, plain data out (fence: F1/F8/F9, enforced by tests/unit/purity.test.ts).
  *
@@ -54,8 +55,8 @@ const ANCHOR_KINDS: ReadonlySet<string> = new Set<AnchorKind>([
 ]);
 
 /** A breadcrumb entry for one ancestor. Deliberately just `kind` + normalized `text` — no
- * indent, no sibling index, no line info, so it stays a pure tiebreak and renaming/moving an
- * ancestor's *other* fields never ripples into a child's own anchor. */
+ * indent, no sibling index, no line info, so renaming an ancestor changes a child's identity but
+ * moving it or changing its *other* fields does not. */
 export interface AnchorParentRef {
 	kind: AnchorKind;
 	text: string;
@@ -69,6 +70,9 @@ export interface Anchor {
 	text: string;
 	siblingIndex: number;
 	parentChain: AnchorParentRef[];
+	/** 1, 2, ... for the second and later blocks, in document order, that are equal in every
+	 * field above (the parent text repeats too). Left out for the first, which counts as 0. */
+	order?: number;
 }
 
 /** 1-indexed, inclusive line range for the block an `Anchor` describes. Kept beside the anchor,
@@ -83,12 +87,19 @@ export interface AnchoredBlock {
 	range: LineRange;
 }
 
-/** A deterministic, order-independent-of-location content key for an anchor: everything except
- * the parent chain (so renaming a grandparent never changes a child's key — the parent chain is
- * a tiebreak only, never part of identity). Two anchors differing only by a task's status
- * character (which normalizeText already erases) produce the same key. */
+/** The one identity of a fold: its full place in the note. Kind, indent, sibling index, text,
+ * the kind and text of every ancestor, and the order number among blocks still equal in all of
+ * that. No line numbers. Two anchors differing only by a task's status character (which
+ * normalizeText already erases) produce the same key. */
 export function anchorKey(anchor: Anchor): string {
-	return JSON.stringify([anchor.kind, anchor.indent, anchor.siblingIndex, anchor.text]);
+	return JSON.stringify([
+		anchor.kind,
+		anchor.indent,
+		anchor.siblingIndex,
+		anchor.text,
+		anchor.parentChain.map((ref) => [ref.kind, ref.text]),
+		anchor.order ?? 0,
+	]);
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -105,10 +116,11 @@ function parseParentRef(value: unknown): AnchorParentRef | null {
 /** Validates and reconstructs an `Anchor` from arbitrary (e.g. freshly `JSON.parse`d) input.
  * Never throws: returns `null` for anything that isn't a well-formed Anchor — missing fields,
  * wrong types, a non-object, an unknown `kind`, a non-array `parentChain`, or a malformed entry
- * inside `parentChain`. Round-trips a valid Anchor through JSON unchanged. */
+ * inside `parentChain`. An `order` that is not a positive integer reads as 0 (left out) without
+ * rejecting the anchor. Round-trips a valid Anchor through JSON unchanged. */
 export function parseAnchor(value: unknown): Anchor | null {
 	if (!isPlainObject(value)) return null;
-	const { kind, indent, text, siblingIndex, parentChain } = value;
+	const { kind, indent, text, siblingIndex, parentChain, order } = value;
 
 	if (typeof kind !== "string" || !ANCHOR_KINDS.has(kind)) return null;
 	if (typeof indent !== "number" || !Number.isFinite(indent) || indent < 0) return null;
@@ -129,6 +141,7 @@ export function parseAnchor(value: unknown): Anchor | null {
 		text,
 		siblingIndex,
 		parentChain: parsedChain,
+		...(typeof order === "number" && Number.isInteger(order) && order > 0 ? { order } : {}),
 	};
 }
 
@@ -383,6 +396,18 @@ function buildFromSegments(segments: Segment[], totalLines: number): AnchoredBlo
 	return result;
 }
 
+/** Numbers the blocks that are equal in every other part of their identity, in document order. */
+function assignOrder(blocks: AnchoredBlock[]): AnchoredBlock[] {
+	const seen = new Map<string, number>();
+	for (const { anchor } of blocks) {
+		const key = anchorKey(anchor); // no `order` set yet, so equal blocks share this key
+		const order = seen.get(key) ?? 0;
+		if (order > 0) anchor.order = order;
+		seen.set(key, order + 1);
+	}
+	return blocks;
+}
+
 /**
  * Builds every foldable block's `Anchor` + line range from a note's full text, in one linear
  * pass. Never mutates its input, never throws, and gives the same output for repeated calls on
@@ -391,5 +416,5 @@ function buildFromSegments(segments: Segment[], totalLines: number): AnchoredBlo
 export function buildAnchors(text: string): AnchoredBlock[] {
 	const lines = splitLines(text);
 	const segments = segmentLines(lines);
-	return buildFromSegments(segments, lines.length);
+	return assignOrder(buildFromSegments(segments, lines.length));
 }

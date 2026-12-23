@@ -207,13 +207,13 @@ export function liveAnchorKeySet(store: FoldStore, path: string): ReadonlySet<st
 /** Warkworth-46 PR-3 (T1): the stored folds as they should read after a re-match, with every
  * active anchor the match moved onto a block now carrying that block's own, current anchor.
  *
- * Why: `anchorKey` includes `siblingIndex` and the text, so an external edit that shifts a
- * sibling (an agent drops or adds a line above a folded task) leaves every later stored anchor
- * matching its block only through a fuzzy tier. The re-match folds the block, and the pass then
- * stores the new `contentHash` — but if the old anchors were kept, the next open (hash now
- * unchanged, so `applyStoredFoldsVerbatim` looks anchors up by exact key, with no matcher)
- * finds none of them and folds nothing, while data.json still says every fold is there. Storing
- * the matched block's current anchor makes that exact lookup find it again.
+ * Why: `anchorKey` is the block's full place (sibling index, text, parent chain, order number),
+ * so an external edit that shifts a sibling (an agent drops or adds a line above a folded task)
+ * leaves every later stored anchor matching its block only through a later tier. The re-match
+ * folds the block, and the pass then stores the new `contentHash` — but if the old anchors were
+ * kept, the next open would find that their keys name no block and have to run the matcher
+ * again, against text that may have moved further still. Storing the matched block's current
+ * anchor lets that open apply them by exact key.
  *
  * `existing` is the fresh store read (E3: an entry the user removed meanwhile is not brought back);
  * order is kept. An old anchor whose refreshed key is already held by another entry that is not
@@ -274,7 +274,9 @@ function foldEffectFor(view: EditorView, range: LineRange): ReturnType<typeof fo
 
 function dispatchFoldTargets(view: EditorView, targets: readonly { range: LineRange }[]): void {
 	if (targets.length === 0) return;
-	const effects = targets
+	// In document order: CM6 adds the folds of one transaction as given, and throws otherwise.
+	const effects = [...targets]
+		.sort((a, b) => a.range.startLine - b.range.startLine)
 		.map((target) => foldEffectFor(view, target.range))
 		.filter((effect): effect is NonNullable<typeof effect> => effect !== null);
 	if (effects.length === 0) return;

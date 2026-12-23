@@ -3,7 +3,7 @@
  * "do not split fold recording from the user-event tagging" (E11): recording an effect and
  * deciding whether it's even the user's to record are one decision, made together, right here.
  *
- * The one seam: `describeFold` (src/describe-fold.ts) turns a folded range into the opaque
+ * The one seam: `foldDescriber` (src/describe-fold.ts) turns a folded range into the opaque
  * descriptor that's actually stored. PR-5 swaps that file's contents for the PR-3 anchor
  * builder; nothing in this file needs to change when that happens.
  *
@@ -43,7 +43,7 @@ import type { StoredAnchor } from "./types";
 import type { FoldStore } from "./fold-store";
 import { hashText } from "./fold-store";
 import { anchorKey, parseAnchor } from "./anchors";
-import { describeFold } from "./describe-fold";
+import { foldDescriber } from "./describe-fold";
 import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } from "./diagnostic-log";
 
 /** PR-5 (restoring folds) tags every transaction it dispatches to re-apply a fold with this
@@ -90,14 +90,15 @@ export function recordFoldEffects(store: FoldStore, path: string, tr: Transactio
 	// fold effect in the transaction, including one that a later unfold in the same transaction
 	// undoes: the anchor is then in neither list, which is what CM6's own fold set shows too.
 	const revived = new Set<string>();
+	const describe = foldDescriber(tr.state); // one parse for every effect in the transaction
 	for (const effect of tr.effects) {
 		if (effect.is(foldEffect)) {
-			const anchor = describeFold(tr.state, effect.value);
+			const anchor = describe(effect.value);
 			const key = anchorKey(anchor);
 			folds.set(key, anchor as unknown as StoredAnchor);
 			revived.add(key);
 		} else if (effect.is(unfoldEffect)) {
-			const anchor = describeFold(tr.state, effect.value);
+			const anchor = describe(effect.value);
 			folds.delete(anchorKey(anchor));
 		}
 	}

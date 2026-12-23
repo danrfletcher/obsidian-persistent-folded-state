@@ -1,0 +1,308 @@
+## Level 1
+
+- Time a sliding window, set 1 drill 1
+  - Notes for level 1, step 1
+- Draft a prefix sum, set 1 drill 2
+  - Notes for level 1, step 2
+- Trace a stack, set 1 drill 3
+  - Notes for level 1, step 3
+- Explain a queue, set 1 drill 4
+  - Notes for level 1, step 4
+- Test a heap, set 1 drill 5
+  - Notes for level 1, step 5
+- Repeat a trie, set 1 drill 6
+  - Notes for level 1, step 6
+- Rewrite a graph walk, set 1 drill 7
+  - Notes for level 1, step 7
+- Compare a binary search, set 1 drill 8
+  - Notes for level 1, step 8
+- Review a hash table, set 1 drill 9
+  - Notes for level 1, step 9
+- Checkpoint 1
+  - Notes for level 1, step 10
+- Time a sliding window, set 1 drill 11
+  - Notes for level 1, step 11
+- Draft a prefix sum, set 1 drill 12
+  - Notes for level 1, step 12
+- Trace a stack, set 1 drill 13
+  - Notes for level 1, step 13
+- Explain a queue, set 1 drill 14
+  - Notes for level 1, step 14
+- Test a heap, set 1 drill 15
+  - Notes for level 1, step 15
+- Repeat a trie, set 1 drill 16
+  - Notes for level 1, step 16
+- Rewrite a graph walk, set 1 drill 17
+  - Notes for level 1, step 17
+- Compare a binary search, set 1 drill 18
+  - Notes for level 1, step 18
+- Review a hash table, set 1 drill 19
+  - Notes for level 1, step 19
+- Checkpoint 2
+  - Notes for level 1, step 20
+- Time a sliding window, set 1 drill 21
+  - Notes for level 1, step 21
+- Draft a prefix sum, set 1 drill 22
+  - Notes for level 1, step 22
+- Trace a stack, set 1 drill 23
+  - Notes for level 1, step 23
+- Explain a queue, set 1 drill 24
+  - Notes for level 1, step 24
+- Test a heap, set 1 drill 25
+  - Notes for level 1, step 25
+- Repeat a trie, set 1 drill 26
+  - Notes for level 1, step 26
+- Rewrite a graph walk, set 1 drill 27
+  - Notes for level 1, step 27
+- Compare a binary search, set 1 drill 28
+  - Notes for level 1, step 28
+- Review a hash table, set 1 drill 29
+  - Notes for level 1, step 29
+- Checkpoint 3
+  - Notes for level 1, step 30
+- Time a sliding window, set 1 drill 31
+  - Notes for level 1, step 31
+- Draft a prefix sum, set 1 drill 32
+  - Notes for level 1, step 32
+- Trace a stack, set 1 drill 33
+  - Notes for level 1, step 33
+- Explain a queue, set 1 drill 34
+  - Notes for level 1, step 34
+- Test a heap, set 1 drill 35
+  - Notes for level 1, step 35
+- Repeat a trie, set 1 drill 36
+  - Notes for level 1, step 36
+- Rewrite a graph walk, set 1 drill 37
+  - Notes for level 1, step 37
+- Compare a binary search, set 1 drill 38
+  - Notes for level 1, step 38
+- Review a hash table, set 1 drill 39
+  - Notes for level 1, step 39
+- Checkpoint 4
+  - Notes for level 1, step 40
+- Time a sliding window, set 1 drill 41
+  - Notes for level 1, step 41
+- Draft a prefix sum, set 1 drill 42
+  - Notes for level 1, step 42
+- Trace a stack, set 1 drill 43
+  - Notes for level 1, step 43
+- Explain a queue, set 1 drill 44
+  - Notes for level 1, step 44
+- Test a heap, set 1 drill 45
+  - Notes for level 1, step 45
+- Repeat a trie, set 1 drill 46
+  - Notes for level 1, step 46
+- Rewrite a graph walk, set 1 drill 47
+  - Notes for level 1, step 47
+- Compare a binary search, set 1 drill 48
+  - Notes for level 1, step 48
+- Review a hash table, set 1 drill 49
+  - Notes for level 1, step 49
+- Checkpoint 5
+  - Notes for level 1, step 50
+
+## Level 2
+
+- Compare a binary search, set 2 drill 1
+  - Notes for level 2, step 1
+- Review a hash table, set 2 drill 2
+  - Notes for level 2, step 2
+- Sketch a linked list, set 2 drill 3
+  - Notes for level 2, step 3
+- Time a sliding window, set 2 drill 4
+  - Notes for level 2, step 4
+- Draft a prefix sum, set 2 drill 5
+  - Notes for level 2, step 5
+- Trace a stack, set 2 drill 6
+  - Notes for level 2, step 6
+- Explain a queue, set 2 drill 7
+  - Notes for level 2, step 7
+- Test a heap, set 2 drill 8
+  - Notes for level 2, step 8
+- Repeat a trie, set 2 drill 9
+  - Notes for level 2, step 9
+- Checkpoint 1
+  - Notes for level 2, step 10
+- Compare a binary search, set 2 drill 11
+  - Notes for level 2, step 11
+- Review a hash table, set 2 drill 12
+  - Notes for level 2, step 12
+- Sketch a linked list, set 2 drill 13
+  - Notes for level 2, step 13
+- Time a sliding window, set 2 drill 14
+  - Notes for level 2, step 14
+- Draft a prefix sum, set 2 drill 15
+  - Notes for level 2, step 15
+- Trace a stack, set 2 drill 16
+  - Notes for level 2, step 16
+- Explain a queue, set 2 drill 17
+  - Notes for level 2, step 17
+- Test a heap, set 2 drill 18
+  - Notes for level 2, step 18
+- Repeat a trie, set 2 drill 19
+  - Notes for level 2, step 19
+- Checkpoint 2
+  - Notes for level 2, step 20
+- Compare a binary search, set 2 drill 21
+  - Notes for level 2, step 21
+- Review a hash table, set 2 drill 22
+  - Notes for level 2, step 22
+- Sketch a linked list, set 2 drill 23
+  - Notes for level 2, step 23
+- Time a sliding window, set 2 drill 24
+  - Notes for level 2, step 24
+- Draft a prefix sum, set 2 drill 25
+  - Notes for level 2, step 25
+- Trace a stack, set 2 drill 26
+  - Notes for level 2, step 26
+- Explain a queue, set 2 drill 27
+  - Notes for level 2, step 27
+- Test a heap, set 2 drill 28
+  - Notes for level 2, step 28
+- Repeat a trie, set 2 drill 29
+  - Notes for level 2, step 29
+- Checkpoint 3
+  - Notes for level 2, step 30
+- Compare a binary search, set 2 drill 31
+  - Notes for level 2, step 31
+- Review a hash table, set 2 drill 32
+  - Notes for level 2, step 32
+- Sketch a linked list, set 2 drill 33
+  - Notes for level 2, step 33
+- Time a sliding window, set 2 drill 34
+  - Notes for level 2, step 34
+- Draft a prefix sum, set 2 drill 35
+  - Notes for level 2, step 35
+- Trace a stack, set 2 drill 36
+  - Notes for level 2, step 36
+- Explain a queue, set 2 drill 37
+  - Notes for level 2, step 37
+- Test a heap, set 2 drill 38
+  - Notes for level 2, step 38
+- Repeat a trie, set 2 drill 39
+  - Notes for level 2, step 39
+- Checkpoint 4
+  - Notes for level 2, step 40
+- Compare a binary search, set 2 drill 41
+  - Notes for level 2, step 41
+- Review a hash table, set 2 drill 42
+  - Notes for level 2, step 42
+- Sketch a linked list, set 2 drill 43
+  - Notes for level 2, step 43
+- Time a sliding window, set 2 drill 44
+  - Notes for level 2, step 44
+- Draft a prefix sum, set 2 drill 45
+  - Notes for level 2, step 45
+- Trace a stack, set 2 drill 46
+  - Notes for level 2, step 46
+- Explain a queue, set 2 drill 47
+  - Notes for level 2, step 47
+- Test a heap, set 2 drill 48
+  - Notes for level 2, step 48
+- Repeat a trie, set 2 drill 49
+  - Notes for level 2, step 49
+- Checkpoint 5
+  - Notes for level 2, step 50
+
+## Level 3
+
+- Test a heap, set 3 drill 1
+  - Notes for level 3, step 1
+- Repeat a trie, set 3 drill 2
+  - Notes for level 3, step 2
+- Rewrite a graph walk, set 3 drill 3
+  - Notes for level 3, step 3
+- Compare a binary search, set 3 drill 4
+  - Notes for level 3, step 4
+- Review a hash table, set 3 drill 5
+  - Notes for level 3, step 5
+- Sketch a linked list, set 3 drill 6
+  - Notes for level 3, step 6
+- Time a sliding window, set 3 drill 7
+  - Notes for level 3, step 7
+- Draft a prefix sum, set 3 drill 8
+  - Notes for level 3, step 8
+- Trace a stack, set 3 drill 9
+  - Notes for level 3, step 9
+- Checkpoint 1
+  - Notes for level 3, step 10
+- Test a heap, set 3 drill 11
+  - Notes for level 3, step 11
+- Repeat a trie, set 3 drill 12
+  - Notes for level 3, step 12
+- Rewrite a graph walk, set 3 drill 13
+  - Notes for level 3, step 13
+- Compare a binary search, set 3 drill 14
+  - Notes for level 3, step 14
+- Review a hash table, set 3 drill 15
+  - Notes for level 3, step 15
+- Sketch a linked list, set 3 drill 16
+  - Notes for level 3, step 16
+- Time a sliding window, set 3 drill 17
+  - Notes for level 3, step 17
+- Draft a prefix sum, set 3 drill 18
+  - Notes for level 3, step 18
+- Trace a stack, set 3 drill 19
+  - Notes for level 3, step 19
+- Checkpoint 2
+  - Notes for level 3, step 20
+- Test a heap, set 3 drill 21
+  - Notes for level 3, step 21
+- Repeat a trie, set 3 drill 22
+  - Notes for level 3, step 22
+- Rewrite a graph walk, set 3 drill 23
+  - Notes for level 3, step 23
+- Compare a binary search, set 3 drill 24
+  - Notes for level 3, step 24
+- Review a hash table, set 3 drill 25
+  - Notes for level 3, step 25
+- Sketch a linked list, set 3 drill 26
+  - Notes for level 3, step 26
+- Time a sliding window, set 3 drill 27
+  - Notes for level 3, step 27
+- Draft a prefix sum, set 3 drill 28
+  - Notes for level 3, step 28
+- Trace a stack, set 3 drill 29
+  - Notes for level 3, step 29
+- Checkpoint 3
+  - Notes for level 3, step 30
+- Test a heap, set 3 drill 31
+  - Notes for level 3, step 31
+- Repeat a trie, set 3 drill 32
+  - Notes for level 3, step 32
+- Rewrite a graph walk, set 3 drill 33
+  - Notes for level 3, step 33
+- Compare a binary search, set 3 drill 34
+  - Notes for level 3, step 34
+- Review a hash table, set 3 drill 35
+  - Notes for level 3, step 35
+- Sketch a linked list, set 3 drill 36
+  - Notes for level 3, step 36
+- Time a sliding window, set 3 drill 37
+  - Notes for level 3, step 37
+- Draft a prefix sum, set 3 drill 38
+  - Notes for level 3, step 38
+- Trace a stack, set 3 drill 39
+  - Notes for level 3, step 39
+- Checkpoint 4
+  - Notes for level 3, step 40
+- Test a heap, set 3 drill 41
+  - Notes for level 3, step 41
+- Repeat a trie, set 3 drill 42
+  - Notes for level 3, step 42
+- Rewrite a graph walk, set 3 drill 43
+  - Notes for level 3, step 43
+- Compare a binary search, set 3 drill 44
+  - Notes for level 3, step 44
+- Review a hash table, set 3 drill 45
+  - Notes for level 3, step 45
+- Sketch a linked list, set 3 drill 46
+  - Notes for level 3, step 46
+- Time a sliding window, set 3 drill 47
+  - Notes for level 3, step 47
+- Draft a prefix sum, set 3 drill 48
+  - Notes for level 3, step 48
+- Trace a stack, set 3 drill 49
+  - Notes for level 3, step 49
+- Checkpoint 5
+  - Notes for level 3, step 50

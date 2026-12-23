@@ -28,7 +28,7 @@
  * state; an anchor with no confident match is kept exactly as stored (dormancy is PR-7's). A
  * block with no stored fold is never added (G16).
  */
-import type { Anchor, AnchoredBlock } from "./anchors";
+import { anchorKey, type Anchor, type AnchoredBlock } from "./anchors";
 import { FUZZY_THRESHOLD_LONG, FUZZY_THRESHOLD_SHORT, POSITIONAL_THRESHOLD, SHORT_LONG_SPLIT, matchAnchors } from "./matcher";
 import type { MatchResult, MatcherOptions } from "./matcher";
 
@@ -80,26 +80,24 @@ export interface RematchOutcome {
 	update: RematchUpdate | null;
 }
 
-function sameAnchor(a: Anchor, b: Anchor): boolean {
-	if (a.kind !== b.kind || a.indent !== b.indent || a.text !== b.text || a.siblingIndex !== b.siblingIndex) return false;
-	if (a.parentChain.length !== b.parentChain.length) return false;
-	return a.parentChain.every((ref, i) => ref.kind === b.parentChain[i].kind && ref.text === b.parentChain[i].text);
-}
-
-function dedupeKey(anchor: Anchor): string {
-	return JSON.stringify([anchor.kind, anchor.indent, anchor.siblingIndex, anchor.text, anchor.parentChain.map((r) => [r.kind, r.text])]);
-}
-
 /** Places each stored anchor on the slice block it is, unchanged; null when any of them is not
  * there (the record and the slice disagree, so the matcher has to decide). */
 function placeUnchanged(stored: readonly Anchor[], candidates: readonly AnchoredBlock[]): MatchResult[] | null {
-	const taken = new Set<number>();
+	// Each key is built once: this runs on every render of an unchanged embed, without yielding.
+	const byKey = new Map<string, number[]>();
+	// Filled last-first, so `pop` gives document order.
+	for (let i = candidates.length - 1; i >= 0; i--) {
+		const key = anchorKey(candidates[i].anchor);
+		const at = byKey.get(key);
+		if (at === undefined) byKey.set(key, [i]);
+		else at.push(i);
+	}
+
 	const results: MatchResult[] = [];
 	for (const anchor of stored) {
-		const at = candidates.findIndex((c, j) => !taken.has(j) && sameAnchor(c.anchor, anchor));
-		if (at === -1) return null;
-		taken.add(at);
-		results.push({ tier: "exact", target: at });
+		const target = byKey.get(anchorKey(anchor))?.pop();
+		if (target === undefined) return null;
+		results.push({ tier: "exact", target });
 	}
 	return results;
 }
@@ -120,13 +118,13 @@ function buildUpdate(input: RematchInput, matches: readonly MatchResult[]): Rema
 				placed++;
 			}
 		}
-		const key = dedupeKey(next);
+		const key = anchorKey(next);
 		if (seen.has(key)) return;
 		seen.add(key);
 		folds.push(next);
 	});
 	if (placed === 0) return null;
-	const unchanged = input.storedHash === input.sliceHash && folds.length === input.stored.length && folds.every((a, i) => sameAnchor(a, input.stored[i]));
+	const unchanged = input.storedHash === input.sliceHash && folds.length === input.stored.length && folds.every((a, i) => anchorKey(a) === anchorKey(input.stored[i]));
 	return unchanged ? null : { folds, contentHash: input.sliceHash };
 }
 

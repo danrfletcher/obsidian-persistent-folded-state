@@ -14,9 +14,16 @@ import { codeFolding, foldEffect, foldedRanges, unfoldEffect } from "@codemirror
 import { editorInfoField } from "../../tests/mocks/obsidian";
 import { FoldStore, hashText } from "../../src/fold-store";
 import { createEditorWatcher } from "../../src/editor-watcher";
-import { OWN_FOLD_ANNOTATION } from "../../src/fold-recorder";
+import { OWN_FOLD_ANNOTATION, recordFoldEffects } from "../../src/fold-recorder";
+import { buildAnchors } from "../../src/anchors";
 import type { DiagnosticEntry, DiagnosticSink } from "../../src/diagnostic-log";
 import type { FileFoldRecord } from "../../src/types";
+
+/** The real `buildAnchors`, wrapped so calls can be counted. */
+vi.mock("../../src/anchors", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../src/anchors")>();
+	return { ...actual, buildAnchors: vi.fn(actual.buildAnchors) };
+});
 
 const FIXTURE_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "fixture-note.md");
 const FIXTURE_TEXT = readFileSync(FIXTURE_PATH, "utf8");
@@ -308,7 +315,7 @@ describe("fold recorder integration (real EditorState/EditorView over the fixtur
 			// in the same transaction fold a range that (only after the insert) falls inside it.
 			// Against `tr.startState` this would describe the wrong block (or throw past the
 			// old document's end); against `tr.state` (R5's fix) it must describe "NEW LINE"
-			// (normalized, per PR-5's anchor-based describeFold: lower-cased, "new line").
+			// (normalized, per the anchor-based foldDescriber: lower-cased, "new line").
 			const insert = "NEW LINE\n";
 			view.dispatch({
 				changes: { from: 0, to: 0, insert },
@@ -549,5 +556,46 @@ describe("fold recorder: dormant and contentHash (E15)", () => {
 
 		expect(store.get(NOTE_PATH)?.folds).toHaveLength(1);
 		expect(store.get(NOTE_PATH)?.contentHash).toBe(STALE_HASH); // a later pass still sees the old hash
+	});
+});
+
+describe("fold recorder: one parse per transaction", () => {
+	const COUNT = 1036;
+	const TEXT = Array.from({ length: COUNT }, (_, i) => `- item ${i}\n  - detail ${i}`).join("\n");
+
+	function setup(): { store: FoldStore; state: EditorState; ranges: { from: number; to: number }[] } {
+		const { store } = makeStore();
+		const state = EditorState.create({ doc: TEXT, extensions: [codeFolding()] });
+		const ranges = Array.from({ length: COUNT }, (_, i) => {
+			const line = state.doc.line(i * 2 + 1);
+			return { from: line.to, to: state.doc.line(i * 2 + 2).to };
+		});
+		vi.mocked(buildAnchors).mockClear();
+		return { store, state, ranges };
+	}
+
+	it("E28: stores 1,036 items folded in one transaction, and removes them all in another, with one buildAnchors call each", () => {
+		const { store, state, ranges } = setup();
+
+		const folded = state.update({ effects: ranges.map((r) => foldEffect.of(r)) });
+		recordFoldEffects(store, NOTE_PATH, folded);
+		expect(buildAnchors).toHaveBeenCalledTimes(1);
+		expect(store.get(NOTE_PATH)?.folds).toHaveLength(COUNT);
+
+		vi.mocked(buildAnchors).mockClear();
+		recordFoldEffects(store, NOTE_PATH, folded.state.update({ effects: ranges.map((r) => unfoldEffect.of(r)) }));
+		expect(buildAnchors).toHaveBeenCalledTimes(1);
+		expect(store.get(NOTE_PATH)?.folds).toHaveLength(0);
+	});
+
+	it.each<[string, (state: EditorState, range: { from: number; to: number }) => ReturnType<EditorState["update"]>]>([
+		["with no fold effect", (state) => state.update({ changes: { from: 0, insert: "x" } })],
+		["tagged OWN_FOLD_ANNOTATION", (state, range) => state.update({ effects: foldEffect.of(range), annotations: OWN_FOLD_ANNOTATION.of(true) })],
+	])("makes no buildAnchors call and no store write for a transaction %s", (_label, transaction) => {
+		const { store, state, ranges } = setup();
+		const set = vi.spyOn(store, "set");
+		recordFoldEffects(store, NOTE_PATH, transaction(state, ranges[0]));
+		expect(buildAnchors).not.toHaveBeenCalled();
+		expect(set).not.toHaveBeenCalled();
 	});
 });

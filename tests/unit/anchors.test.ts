@@ -266,13 +266,13 @@ describe("buildAnchors: anchor structure", () => {
 		expect(tasks.map((b) => b.anchor.siblingIndex)).toEqual([0]);
 	});
 
-	it("the parent chain is excluded from anchorKey, so renaming a grandparent does not change a child's key", () => {
+	it("renaming a grandparent changes a child's key: the parent chain is part of the identity", () => {
 		const a = buildAnchors(["# Grandparent", "## Parent", "- child"].join("\n"));
 		const b = buildAnchors(["# Renamed Grandparent", "## Parent", "- child"].join("\n"));
 		const childA = findOne(a, (x) => x.anchor.text === "child");
 		const childB = findOne(b, (x) => x.anchor.text === "child");
 		expect(childA.anchor.parentChain).not.toEqual(childB.anchor.parentChain);
-		expect(anchorKey(childA.anchor)).toBe(anchorKey(childB.anchor));
+		expect(anchorKey(childA.anchor)).not.toBe(anchorKey(childB.anchor));
 	});
 
 	it("an Anchor carries no line number or offset", () => {
@@ -284,6 +284,63 @@ describe("buildAnchors: anchor structure", () => {
 		const [block] = buildAnchors("- a");
 		expect(block.range).toEqual({ startLine: 1, endLine: 1 });
 		expect(new Set(Object.keys(block))).toEqual(new Set(["anchor", "range"]));
+	});
+});
+
+describe("anchorKey: every part of a fold's place in the note", () => {
+	const base: Anchor = {
+		kind: "task",
+		indent: 4,
+		text: "draft proposal",
+		siblingIndex: 2,
+		parentChain: [
+			{ kind: "heading", text: "tuesday" },
+			{ kind: "list", text: "work" },
+		],
+		order: 1,
+	};
+	const [outer, inner] = base.parentChain;
+
+	it("is equal for two anchors equal in every part", () => {
+		expect(anchorKey(structuredClone(base))).toBe(anchorKey(base));
+	});
+
+	it.each<[string, Partial<Anchor>]>([
+		["kind", { kind: "list" }],
+		["indent", { indent: 2 }],
+		["sibling index", { siblingIndex: 1 }],
+		["text", { text: "draft budget" }],
+		["an outer ancestor's kind", { parentChain: [{ kind: "list", text: outer.text }, inner] }],
+		["an outer ancestor's text", { parentChain: [{ kind: outer.kind, text: "monday" }, inner] }],
+		["an inner ancestor's kind", { parentChain: [outer, { kind: "task", text: inner.text }] }],
+		["an inner ancestor's text", { parentChain: [outer, { kind: inner.kind, text: "home" }] }],
+		["a missing ancestor", { parentChain: [inner] }],
+		["the order of the ancestors", { parentChain: [inner, outer] }],
+		["order number", { order: 2 }],
+		["no order number", { order: undefined }],
+	])("differs when only %s differs", (_part, change) => {
+		expect(anchorKey({ ...base, ...change })).not.toBe(anchorKey(base));
+	});
+
+	it("reads an absent order as 0", () => {
+		expect(anchorKey({ ...base, order: 0 })).toBe(anchorKey({ ...base, order: undefined }));
+	});
+});
+
+describe("buildAnchors: order numbers", () => {
+	it("numbers blocks equal in everything else 0, 1, 2 in document order, leaving out the 0", () => {
+		const day = ["## Monday", "- stretch", "  - ten minutes"];
+		const items = buildAnchors([...day, ...day, ...day].join("\n"))
+			.map((b) => b.anchor)
+			.filter((a) => a.text === "stretch");
+		expect(items.map((a) => a.order)).toEqual([undefined, 1, 2]);
+		expect("order" in items[0]).toBe(false);
+		expect(new Set(items.map(anchorKey)).size).toBe(3);
+	});
+
+	it("gives no order number to blocks that already differ", () => {
+		const blocks = buildAnchors(["## Monday", "- stretch", "## Tuesday", "- stretch"].join("\n"));
+		expect(blocks.filter((b) => "order" in b.anchor)).toEqual([]);
 	});
 });
 
@@ -333,6 +390,24 @@ describe("parseAnchor", () => {
 		let result: Anchor | null = valid;
 		expect(() => (result = parseAnchor(input))).not.toThrow();
 		expect(result).toBeNull();
+	});
+
+	it("keeps a positive integer order", () => {
+		expect(parseAnchor(JSON.parse(JSON.stringify({ ...valid, order: 3 })))).toEqual({ ...valid, order: 3 });
+	});
+
+	it.each<[string, unknown]>([
+		["0", 0],
+		["negative", -1],
+		["a fraction", 1.5],
+		["a string", "2"],
+		["null", null],
+		["NaN", Number.NaN],
+		["Infinity", Number.POSITIVE_INFINITY],
+	])("reads an order that is %s as 0 and keeps the anchor", (_label, order) => {
+		const parsed = parseAnchor({ ...valid, order });
+		expect(parsed).toEqual(valid);
+		expect(parsed !== null && "order" in parsed).toBe(false);
 	});
 });
 
