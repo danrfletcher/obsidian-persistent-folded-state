@@ -5,13 +5,12 @@
  * of what to fold is `src/restore-plan.ts`'s job (pure); this file only gathers the live CM6/
  * `FoldStore` inputs that function needs and dispatches its output.
  *
- * G11 (multi-pane) falls out of this file doing nothing pane-aware at all: `createEditorWatcher`
- * builds one `ViewPlugin` instance per open `EditorView` (CM6's own lifecycle — see the file
- * comment in editor-watcher.ts), so two panes on the same path each run their own independent
- * `restoreSettledChange` call against the one shared `FoldStore`. Since the matcher is a pure
- * function of (stored anchors, new-text candidates), both panes computing the same inputs land
- * on the same matched set without this file ever having to find or coordinate with the other
- * pane's view.
+ * G11 (multi-pane): the match itself does nothing pane-aware. `createEditorWatcher` builds one
+ * `ViewPlugin` instance per open `EditorView` (CM6's own lifecycle — see the file comment in
+ * editor-watcher.ts), so two panes on the same path each run their own independent
+ * `restoreSettledChange` call, after an outside change, against the one shared `FoldStore`.
+ * Typing copied from one pane into another is not an outside change: that pane runs no match and
+ * only shows the stored folds again (`showStoredFolds`).
  *
  * E6 (yielding): the matcher's own `yieldForWork` is a no-op by default (src/matcher.ts is kept
  * pure and timer-free) — the note passes inject a real one, a plain
@@ -82,8 +81,9 @@ import { Text, type ChangeDesc, type ChangeSet } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { anchorKey, buildAnchors, parseAnchor, type Anchor, type AnchoredBlock, type LineRange } from "./anchors";
 import { liveFoldedLineRanges } from "./live-folds";
+import { blockStartingIn, contentsOf, someSurvives } from "./note-track";
 import { matchAnchors, type MatcherOptions, type MatchResult } from "./matcher";
-import { planRestore, type FoldTarget } from "./restore-plan";
+import { planRestore } from "./restore-plan";
 import { OWN_FOLD_ANNOTATION } from "./fold-recorder";
 import { hashText, type FoldStore } from "./fold-store";
 import {
@@ -105,18 +105,16 @@ import {
 import { checkPass, type LoadWaitIo, type PassGate } from "./load-wait";
 import type { StoredAnchor } from "./types";
 
-/** G13's deferred queue, kept across updates by src/editor-watcher.ts. Positions, not line
- * numbers (R2): `from`/`to` are character offsets covering the whole block (the start of its
- * own first line to the end of its last), mapped forward through every subsequent update's own
- * `ChangeDesc` (`mapDeferredTargets`) so an edit inside or around a still-deferred block never
- * leaves it pointing at stale lines. `anchorKey` lets the caller re-check the target is still
- * live (`liveAnchorKeySet`) right before applying it — a target whose anchor the user has since
- * unfolded, or that "Forget stored folds for this note" removed, is dropped rather than applied
- * (R2). */
+/** G13's waiting folds, kept across updates by src/editor-watcher.ts. A waiting fold is held by
+ * its place in that pane's editor, never by a key: the span of the block's first line
+ * (`from`..`lineTo`) and the end of its contents (`to`), moved through every change in the pane
+ * (`mapDeferredTargets`). `contents` is what the block held, to tell it apart from a neighbour
+ * if its line is split or another is typed above it. */
 export interface DeferredFoldTarget {
-	anchorKey: string;
 	from: number;
+	lineTo: number;
 	to: number;
+	contents: string;
 }
 
 export interface RestoreRunDeps {
@@ -326,13 +324,12 @@ function mapCandidatesForward(candidates: AnchoredBlock[], text: string, changes
 	}));
 }
 
-/** Builds a `DeferredFoldTarget` (R2) from a plan's own `FoldTarget` (anchor index + line range,
- * already in live-doc coordinates — see `restoreSettledChange`) — the character-offset span that
- * gets mapped forward through later changes until the cursor leaves it. */
-function toDeferredFoldTarget(view: EditorView, anchor: Anchor | undefined, range: LineRange): DeferredFoldTarget | null {
-	if (!anchor) return null; // defensive: `target.anchorIndex` should always index a real stored anchor
-	const { from, to } = blockSpan(view.state.doc, range);
-	return { anchorKey: anchorKey(anchor), from, to };
+/** The waiting fold for the block at `range`, in live-doc line numbers. */
+function toDeferredFoldTarget(view: EditorView, range: LineRange): DeferredFoldTarget {
+	const doc = view.state.doc;
+	const { from, to } = blockSpan(doc, range);
+	const lines = { startLine: doc.lineAt(from).number, endLine: doc.lineAt(to).number };
+	return { from, lineTo: doc.lineAt(from).to, to, contents: contentsOf(doc, lines) };
 }
 
 /**
@@ -614,64 +611,78 @@ export async function restoreSettledChange(
 		}
 	}
 
-	const activeDeferred = plan.deferred
-		.map((target) => toDeferredFoldTarget(view, storedAnchors[target.anchorIndex], target.range))
-		.filter((target): target is DeferredFoldTarget => target !== null);
-	const dormantDeferred = dormantPlan.deferred
-		.map((target: FoldTarget) => toDeferredFoldTarget(view, dormantMatchedAnchors[target.anchorIndex], target.range))
-		.filter((target): target is DeferredFoldTarget => target !== null);
-	return [...activeDeferred, ...dormantDeferred];
+	return [...plan.deferred, ...dormantPlan.deferred].map((target) => toDeferredFoldTarget(view, target.range));
 }
 
-/** R2: maps every still-deferred target's character span forward through one update's own
- * `ChangeDesc` — called unconditionally by src/editor-watcher.ts on every update that carries a
- * document change, so a line added or removed inside (or around) a deferred block keeps its
- * span over the same content rather than the stale line numbers it was captured with. A block
- * whose span collapses to nothing (its content was deleted outright) is dropped, same as
- * `foldEffectFor`'s own "nothing left to hide" guard. */
+/**
+ * Shows the stored folds again in a pane that was just given another pane's typing: folds every
+ * block of `blocks` (the structure of the pane's text) that one of `folds` names and that is not
+ * folded already, and returns the ones the cursor is inside as waiting folds. No matching, no
+ * store write; the fold transaction is tagged as the plugin's own.
+ */
+export function showStoredFolds(view: EditorView, folds: readonly StoredAnchor[], blocks: readonly AnchoredBlock[]): DeferredFoldTarget[] {
+	const byKey = new Map(blocks.map((block, index) => [anchorKey(block.anchor), index]));
+	const stored: Anchor[] = [];
+	const matches: MatchResult[] = [];
+	for (const raw of folds) {
+		const anchor = parseAnchor(raw);
+		const target = anchor ? byKey.get(anchorKey(anchor)) : undefined;
+		if (!anchor || target === undefined) continue;
+		stored.push(anchor);
+		matches.push({ tier: "exact", target });
+	}
+	const plan = planRestore({
+		stored,
+		matches,
+		candidates: [...blocks],
+		alreadyFolded: currentFoldedLineRanges(view),
+		cursorLine: cursorLineOf(view),
+		liveAnchorKeys: null,
+	});
+	dispatchFoldTargets(view, plan.toFold);
+	return plan.deferred.map((target) => toDeferredFoldTarget(view, target.range));
+}
+
+/** R2: moves every waiting fold through one update's own `ChangeDesc` — called by
+ * src/editor-watcher.ts on every update that carries a document change. One whose first line has
+ * nothing left is dropped. */
 export function mapDeferredTargets(targets: readonly DeferredFoldTarget[], changes: ChangeDesc): DeferredFoldTarget[] {
 	const mapped: DeferredFoldTarget[] = [];
 	for (const target of targets) {
-		const from = changes.mapPos(target.from, -1);
-		const to = changes.mapPos(target.to, 1);
-		if (to <= from) continue; // the block this would have folded no longer exists
-		mapped.push({ anchorKey: target.anchorKey, from, to });
+		if (!someSurvives(changes, target.from, target.lineTo)) continue;
+		const lineTo = changes.mapPos(target.lineTo, 1);
+		mapped.push({
+			from: changes.mapPos(target.from, -1),
+			lineTo,
+			to: Math.max(changes.mapPos(target.to, 1), lineTo),
+			contents: target.contents,
+		});
 	}
 	return mapped;
 }
 
-/** G13's other half: re-checks every still-deferred target against the *current* cursor
- * position and `liveAnchorKeys` (R2), applying (dispatching) each one whose block the cursor
- * has since left — and silently dropping (neither applying nor keeping) any whose anchor is no
- * longer live, because the user unfolded it, or "Forget stored folds for this note" ran, while
- * it was still deferred (R2). Cheap and safe to call on every update, including ones unrelated
- * to the cursor at all — a no-op once `pending` is empty. Never throws on a doc that's since
- * shrunk below a deferred target's span (`foldEffectFor` already guards that). */
+/** G13's other half: applies each waiting fold the cursor has left. `read` is called only when
+ * there is one: it brings the stored keys up to date and gives the pane's block structure and the
+ * stored keys. The block is found from the waiting fold's place (`blockStartingIn`) and folded
+ * only if its key is still stored, so one the user unfolded or forgot meanwhile stays open
+ * (R2). Returns the folds still waiting. */
 export function applyReadyDeferredFolds(
 	view: EditorView,
 	pending: readonly DeferredFoldTarget[],
-	liveAnchorKeys: ReadonlySet<string>,
+	read: () => { blocks: readonly AnchoredBlock[]; liveAnchorKeys: ReadonlySet<string> },
 ): DeferredFoldTarget[] {
-	if (pending.length === 0) return [];
-
 	const cursorPos = view.state.selection.main.head;
-	const ready: { range: LineRange }[] = [];
-	const stillPending: DeferredFoldTarget[] = [];
+	const inside = (target: DeferredFoldTarget): boolean => cursorPos >= target.from && cursorPos <= target.to;
+	const stillPending = pending.filter(inside);
+	if (stillPending.length === pending.length) return stillPending;
+
+	const { blocks, liveAnchorKeys } = read();
+	const ready = new Map<number, { range: LineRange }>();
 	for (const target of pending) {
-		if (!liveAnchorKeys.has(target.anchorKey)) continue; // R2: forgotten/unfolded while deferred
-
-		const inside = cursorPos >= target.from && cursorPos <= target.to;
-		if (inside) {
-			stillPending.push(target);
-			continue;
-		}
-
-		const doc = view.state.doc;
-		const startLine = doc.lineAt(Math.min(target.from, doc.length)).number;
-		const endLine = doc.lineAt(Math.min(target.to, doc.length)).number;
-		ready.push({ range: { startLine, endLine } });
+		if (inside(target)) continue;
+		const block = blockStartingIn(target.from, target.lineTo, target.contents, view.state.doc, blocks);
+		if (block && liveAnchorKeys.has(anchorKey(block.anchor))) ready.set(block.range.startLine, { range: block.range });
 	}
-
-	dispatchFoldTargets(view, ready);
+	dispatchFoldTargets(view, [...ready.values()]);
 	return stillPending;
 }

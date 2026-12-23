@@ -11,26 +11,31 @@
  * folds) in the process.
  *
  * Per update, every transaction the view sees is:
- * - if typed, joined onto the note's record of typed edits (src/note-track.ts). Stored keys are
- *   brought up to date from it before a fold or unfold is recorded, before an outside change is
- *   handled, when the pane moves to another note and when this instance is destroyed.
+ * - if typed, joined onto the note's record of typed edits (src/note-track.ts), one record per
+ *   open note shared by its panes. Stored keys are brought up to date from it before a fold or
+ *   unfold is recorded, before an outside change is handled, before a waiting fold is applied,
+ *   when the pane moves to another note and when this instance is destroyed.
+ * - if it is Obsidian copying typing from another pane on the note (a `set` that brings the pane
+ *   to the text the note already has, with no outside change left for this pane to handle), not
+ *   an outside change: no match and no store write. It is treated as typing, and the pane shows
+ *   the stored folds again once the copies settle.
  * - checked for fold/unfold effects (src/fold-recorder.ts) and recorded against the open file's
  *   path, read once per update from Obsidian's own `editorInfoField` — not tracked separately.
  * - classified (src/transaction-classifier.ts); a "non-user" classification (a document change
- *   with no user-event annotation) (re)triggers the 150ms settle timer (E9/E10) and starts a
- *   fresh snapshot (R1, below).
+ *   with no user-event annotation, other than a copy) (re)triggers the 150ms settle timer
+ *   (E9/E10) and starts a fresh snapshot (R1, below).
  *
  * PR-5: once that settle timer actually elapses, this file no longer just forwards the event —
  * it also runs the real restore pass for *this* view (src/fold-restorer.ts's
  * `restoreSettledChange`): snapshot the stored anchors, match them against the settled text,
  * and dispatch tagged fold effects for whatever matched (G2/G3/G11/G14/G15, E2/E3/E6/E9/E11).
  * Because one `ViewPlugin` instance (and one settle timer) exists per pane, two panes on the
- * same file each run this independently against the one shared `FoldStore` and land on the same
- * result without any pane-to-pane coordination here (G11) — see the file comment in
- * fold-restorer.ts. Whatever G13 defers (the cursor sits inside a block that would be re-folded)
- * is kept in `pendingDeferred` and re-checked on every later update via
- * `applyReadyDeferredFolds`, regardless of what kind of transaction that update carries, so a
- * plain cursor move (no document change at all) is enough to apply it.
+ * same file each run this independently, after an outside change, against the one shared
+ * `FoldStore` and land on the same result (G11) — see the file comment in fold-restorer.ts.
+ * Whatever G13 defers (the cursor sits inside a block that would be re-folded) is kept in
+ * `pendingDeferred` and re-checked on every later update via `applyReadyDeferredFolds`,
+ * regardless of what kind of transaction that update carries, so a plain cursor move (no
+ * document change at all) is enough to apply it.
  *
  * R1 ("a user keystroke during the settle window or the match window silently drops the whole
  * restore"): `generation` counts every non-user change this view has seen; a restore run
@@ -43,13 +48,12 @@
  * live document has become by the time matching finishes (src/fold-restorer.ts's own file
  * comment has the detail).
  *
- * R2 (G13 deferred targets going stale): `pendingDeferred` now holds character-offset spans
- * (`DeferredFoldTarget`), not line numbers, mapped forward through every update's own changes
- * (`mapDeferredTargets`) before the cursor check runs — so a line added or removed inside or
- * around a deferred block never leaves it pointing at the wrong lines. The recheck also reads
- * the store's *live* anchor keys right before applying (`liveAnchorKeySet`), the same E3 guard
- * `restoreSettledChange`'s own immediate path already had — a target whose anchor the user has
- * since unfolded, or "Forget stored folds for this note" removed, is dropped instead of applied.
+ * R2 (G13 waiting folds going stale): `pendingDeferred` holds places in this pane's editor
+ * (`DeferredFoldTarget`), never line numbers or keys, moved through every update's own changes
+ * (`mapDeferredTargets`) before the cursor check runs. When the cursor leaves one, the stored
+ * keys are brought up to date, the block now at that place is found, and it is folded only if its
+ * key is still stored — so one the user has since unfolded, or "Forget stored folds for this
+ * note" removed, stays open. A new pass replaces the list, and moving to another note empties it.
  *
  * Non-Markdown views (editorInfoField resolving to no file, or a file whose extension isn't
  * "md") are ignored entirely: neither the settle timer, the fold recorder nor the restore ever
@@ -115,18 +119,19 @@
  * `src/baseline.ts`'s own lookup, so the constructor's first synchronous read and this grace
  * recheck agree on the same candidate for the same live fold either way.
  */
-import { ChangeSet } from "@codemirror/state";
+import { ChangeSet, type Text, type Transaction } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate, type PluginValue } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
 import { classifyTransaction } from "./transaction-classifier";
 import { hasUserFolds, recordFoldEffects } from "./fold-recorder";
-import { NoteTrack, type PendingEdits } from "./note-track";
+import { NoteTrack, type NoteRecord } from "./note-track";
 import { SettleDebouncer } from "./settle-debounce";
 import {
 	restoreSettledChange,
 	applyReadyDeferredFolds,
 	liveAnchorKeySet,
 	mapDeferredTargets,
+	showStoredFolds,
 	type DeferredFoldTarget,
 } from "./fold-restorer";
 import { buildBaseline } from "./baseline";
@@ -140,8 +145,8 @@ import type { StoredAnchor } from "./types";
 
 export interface EditorWatcherDeps {
 	store: FoldStore;
-	/** The typed edits the stored keys do not know about yet. main.ts passes the one it also
-	 * refreshes at flush and unload; omitted, this call makes its own. */
+	/** The open notes' typed edits. main.ts passes the one it also refreshes at flush and
+	 * unload; omitted, every call on the same `store` shares one. */
 	noteTrack?: NoteTrack;
 	/** Called once 150ms after the last non-user change in a burst settles (E9/E10). `text` is
 	 * the document text from the transaction that actually settled — "the last settled text
@@ -191,6 +196,15 @@ function activeMarkdownPath(view: EditorView): string | null {
 	return file.path;
 }
 
+/** The `NoteTrack` of each store, for callers that pass none: panes on one store share one. */
+const noteTracks = new WeakMap<FoldStore, NoteTrack>();
+
+function noteTrackFor(store: FoldStore): NoteTrack {
+	let track = noteTracks.get(store);
+	if (!track) noteTracks.set(store, (track = new NoteTrack(store)));
+	return track;
+}
+
 /** Builds the extension. A fresh call per `registerEditorExtension` is fine — and necessary,
  * since each `ViewPlugin` instance below carries its own per-view settle timer and deferred-fold
  * queue. */
@@ -204,7 +218,7 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 	 * by a later non-user change with different text, by any user edit of the text, and never
 	 * set for a wait the user's own edit ended. */
 	const releasedFor = new WeakMap<EditorView, string>();
-	const noteTrack = deps.noteTrack ?? new NoteTrack(deps.store);
+	const noteTrack = deps.noteTrack ?? noteTrackFor(deps.store);
 
 	/** The wait's view of the outside world for `view`: whatever `makeIo` builds, except the pane's
 	 * file path, which this file reads from the pane's own state like every other check here. */
@@ -232,9 +246,11 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 		 * always represents "the current snapshot's text -> the live document". */
 		private changesSinceSnapshot: ChangeSet | null = null;
 		private destroyed = false;
-		/** The record of the last edits typed in this pane. It names the note they were typed
-		 * in, which the pane may no longer be showing. */
-		private typedIn: PendingEdits | null = null;
+		/** The record of the note this pane shows, shared with its other panes. */
+		private note: NoteRecord | null = null;
+		/** Waits for the copies of another pane's typing to settle before showing the stored
+		 * folds again, so the note is not read once per keystroke. */
+		private readonly copies: SettleDebouncer<string>;
 
 		constructor(view: EditorView) {
 			this.view = view;
@@ -251,6 +267,9 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 				deps.flushDelayMs ?? 150,
 				deps.window ?? window
 			);
+			this.copies = new SettleDebouncer((path) => this.showAfterCopy(path), deps.flushDelayMs ?? 150, deps.window ?? window);
+			const opened = activeMarkdownPath(view);
+			if (opened) this.note = noteTrack.open(opened, this, view.state.doc);
 
 			// PR-3 (E2): text that arrives through `EditorView.setState` gives no transaction, so
 			// a wait this pane already has (left by the instance this one replaced) is looked at
@@ -475,7 +494,7 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 				}),
 			)
 				.then((deferred) => {
-					if (this.destroyed) return;
+					if (this.destroyed || activeMarkdownPath(view) !== path) return;
 					this.pendingDeferred = deferred;
 				})
 				.catch((err: unknown) => {
@@ -498,18 +517,61 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 						this.pendingDeferred = []; // the pane switched to a different file entirely
 						return;
 					}
-					const liveAnchorKeys = liveAnchorKeySet(deps.store, path);
-					this.pendingDeferred = applyReadyDeferredFolds(this.view, this.pendingDeferred, liveAnchorKeys);
+					this.pendingDeferred = applyReadyDeferredFolds(this.view, this.pendingDeferred, () => {
+						const read = noteTrack.refresh(path);
+						const doc = this.view.state.doc;
+						return {
+							blocks: read?.doc.eq(doc) ? read.blocks : buildAnchors(doc.toString()),
+							liveAnchorKeys: liveAnchorKeySet(deps.store, path),
+						};
+					});
 				} catch (err) {
 					console.error("persistent-folded-state: deferred restore failed", err);
 				}
 			});
 		}
 
+		/** After a copy of another pane's typing: shows the stored folds again, and adds a
+		 * waiting fold for each stored block the cursor is inside. Writes nothing. */
+		private showAfterCopy(path: string): void {
+			if (this.destroyed || deps.disposed?.current || activeMarkdownPath(this.view) !== path) return;
+			try {
+				const folds = noteTrack.foldsNow(path);
+				if (folds.length === 0) return;
+				const waiting = showStoredFolds(this.view, folds, buildAnchors(this.view.state.doc.toString()));
+				const added = waiting.filter((w) => !this.pendingDeferred.some((p) => p.from === w.from));
+				this.pendingDeferred = [...this.pendingDeferred, ...added];
+			} catch (err) {
+				console.error("persistent-folded-state: showing folds after a pane copy failed", err);
+			}
+		}
+
+		/** The pane now shows `path` (or no Markdown note): leaves the old note's record, drops
+		 * what was waiting on it and joins the new one's. */
+		private moveTo(path: string | null, doc: Text | null): void {
+			this.leaveNote();
+			this.pendingDeferred = [];
+			this.copies.cancel();
+			if (path) this.note = noteTrack.open(path, this, doc);
+		}
+
+		private leaveNote(): void {
+			if (this.note) noteTrack.close(this.note, this, !deps.disposed?.current);
+			this.note = null;
+		}
+
+		private isCopy(tr: Transaction): boolean {
+			return this.note !== null && noteTrack.nonUserChange(this.note, this, tr);
+		}
+
 		update(update: ViewUpdate): void {
 			if (update.transactions.length === 0) return;
 			const path = activeMarkdownPath(update.view);
-			if (this.typedIn && this.typedIn.path !== path) this.refreshTyped();
+			const first = update.transactions[0];
+			if ((this.note?.path ?? null) !== path) {
+				// A change that brings the new note's text means the pane does not hold it yet.
+				this.moveTo(path, classifyTransaction(first) === "non-user" ? null : update.startState.doc);
+			}
 			if (!path) return;
 
 			for (const tr of update.transactions) {
@@ -517,11 +579,13 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 					const cls = classifyTransaction(tr);
 					// The typed edit joins the record before the refresh, so a transaction that
 					// both types and folds is described in `tr.state`.
-					if (cls === "user") this.typedIn = noteTrack.typed(path, tr);
-					else if (cls === "non-user") noteTrack.outsideChange(path, tr.newDoc);
+					if (cls === "user" && this.note) noteTrack.typed(this.note, this, tr);
+					const copy = cls === "non-user" && this.isCopy(tr);
 					const read = hasUserFolds(tr) ? noteTrack.refresh(path) : null;
 					recordFoldEffects(deps.store, path, tr, deps.diagnosticLog, read);
-					if (cls === "non-user") {
+					if (copy) this.copies.trigger(path);
+					if (cls === "non-user" && !copy) {
+						this.copies.cancel(); // the pass this change starts shows the folds
 						// R1: a fresh snapshot starts here — reset (not compose) so changes
 						// from *before* this settle don't leak into the next run's mapping.
 						this.generation++;
@@ -556,16 +620,11 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 			}
 		}
 
-		/** Applies this pane's typed edits to the keys of the note they were typed in. */
-		private refreshTyped(): void {
-			if (this.typedIn && !deps.disposed?.current) noteTrack.refresh(this.typedIn.path);
-			this.typedIn = null;
-		}
-
 		destroy(): void {
-			this.refreshTyped(); // the pane closing, or `setState` moving it to another note
+			this.leaveNote(); // the pane closing, or `setState` moving it to another note
 			this.destroyed = true;
 			this.debouncer.cancel();
+			this.copies.cancel();
 			this.pendingDeferred = [];
 		}
 	}

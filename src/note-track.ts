@@ -2,11 +2,17 @@
  * Keeps stored fold keys right while the user types. A key holds the block's text and place, so
  * renaming a heading changes the key of the block and of everything beneath it.
  *
- * `NoteTrack` holds one in-memory record per note with typed edits not yet applied to its keys:
- * the text the stored keys were last right for, plus the edits typed since, joined into one
- * change. It is shared by every pane on the note and is never saved. Typing only joins the edit
- * on; the note is read and the store written only by a refresh, which src/editor-watcher.ts,
- * src/open-restore.ts and src/main.ts ask for before stored keys are next used.
+ * `NoteTrack` holds one in-memory record per open note, shared by every pane on it and never
+ * saved: the note's newest text and, when edits have been typed that the stored keys do not know
+ * about, the text the keys were last right for plus those edits joined into one change. Typing
+ * only joins the edit on; the note is read and the store written only by a refresh, which
+ * src/editor-watcher.ts, src/open-restore.ts and src/main.ts ask for before stored keys are next
+ * used. A pane closing refreshes the keys; the last one closing drops the record.
+ *
+ * The record also tells Obsidian copying one pane's typing into another (a `set` that brings a
+ * pane to the text the note already has; it takes a second pane) from an outside change. Each outside change is counted
+ * once, and each pane remembers the last count it has handled, so the same change reaching a
+ * second pane is not taken for a copy.
  *
  * The edits must be the typed `ChangeSet`s themselves: a before/after text diff cannot tell which
  * half of a split, or which of two identical blocks, is the old one.
@@ -14,7 +20,7 @@
  * A refresh never changes `contentHash`, never touches the editor and writes no log line. No
  * Obsidian, DOM, file or network imports.
  */
-import { ChangeSet, type ChangeDesc, type Text, type Transaction } from "@codemirror/state";
+import { ChangeSet, Transaction, type ChangeDesc, type Text } from "@codemirror/state";
 import { anchorKey, buildAnchors, parseAnchor, type AnchoredBlock, type LineRange } from "./anchors";
 import type { FoldStore } from "./fold-store";
 import type { FileFoldRecord, StoredAnchor } from "./types";
@@ -25,19 +31,23 @@ export interface ReadStructure {
 	blocks: AnchoredBlock[];
 }
 
-/** One note's typed edits that its stored keys do not know about yet. */
-export interface PendingEdits {
-	/** Follows a rename, so a pane can still name the note it typed in. */
+/** One open note, shared by its panes. */
+export interface NoteRecord {
+	/** Follows a rename, so a pane can still name the note it shows. */
 	path: string;
-	/** The text the stored keys were last right for. */
-	base: Text;
-	/** `base` to `current`. */
-	changes: ChangeSet;
-	current: Text;
+	/** The note's newest text, or `null` when no pane has shown it yet. */
+	current: Text | null;
+	/** The typed edits the stored keys do not know about: the text the keys were last right
+	 * for, and that text to `current`. */
+	edits: { base: Text; changes: ChangeSet } | null;
+	/** How many outside changes have reached the note. */
+	outside: number;
+	/** Each open pane, with the value of `outside` it has handled. */
+	panes: Map<object, number>;
 }
 
 /** Everything below the block's own first line, ignoring indentation and blank lines. */
-function contentsOf(doc: Text, range: LineRange): string {
+export function contentsOf(doc: Text, range: LineRange): string {
 	const lines: string[] = [];
 	for (let n = range.startLine + 1; n <= range.endLine; n++) {
 		const line = doc.line(n).text.trim();
@@ -47,7 +57,7 @@ function contentsOf(doc: Text, range: LineRange): string {
 }
 
 /** True when any character of `from`..`to` (in the older text) is still there after `changes`. */
-function someSurvives(changes: ChangeDesc, from: number, to: number): boolean {
+export function someSurvives(changes: ChangeDesc, from: number, to: number): boolean {
 	let survives = false;
 	changes.iterGaps((posA, _posB, length) => {
 		if (posA < to && posA + length > from) survives = true;
@@ -56,9 +66,30 @@ function someSurvives(changes: ChangeDesc, from: number, to: number): boolean {
 }
 
 /**
- * The block that `block` (of `base`) has become in `current`. Of the blocks that start on what its
- * first line became: the last that still holds the old contents, else the last that has contents,
- * else the last one. `null` when nothing of the line is left, or no block starts on what is.
+ * The block that a block whose first line now spans `from`..`to`, and whose contents were
+ * `before`, has become. Of the blocks that start there: the last that still holds those contents,
+ * else the last that has contents, else the last one. `null` when no block starts there.
+ */
+export function blockStartingIn(
+	from: number,
+	to: number,
+	before: string,
+	current: Text,
+	currentBlocks: readonly AnchoredBlock[],
+): AnchoredBlock | null {
+	const first = current.lineAt(from).number;
+	// An end at the very start of a line takes nothing from that line.
+	const last = current.lineAt(Math.max(current.lineAt(to).from === to ? to - 1 : to, from)).number;
+
+	const starting = currentBlocks.filter((b) => b.range.startLine >= first && b.range.startLine <= last);
+	const holding = starting.filter((b) => before !== "" && contentsOf(current, b.range) === before);
+	const filled = starting.filter((b) => contentsOf(current, b.range) !== "");
+	return holding.at(-1) ?? filled.at(-1) ?? starting.at(-1) ?? null;
+}
+
+/**
+ * The block that `block` (of `base`) has become in `current`, by `blockStartingIn` on what its
+ * first line became. `null` when nothing of the line is left, or no block starts on what is.
  */
 export function followBlock(
 	block: AnchoredBlock,
@@ -68,20 +99,11 @@ export function followBlock(
 	currentBlocks: readonly AnchoredBlock[],
 ): AnchoredBlock | null {
 	const line = base.line(block.range.startLine);
-	const from = changes.mapPos(line.from, -1);
-	let to = changes.mapPos(line.to, 1);
-	// Text typed where the line was does not count as the line: `from`..`to` can hold it.
+	// Text typed where the line was does not count as the line: the mapped span can hold it.
 	if (!someSurvives(changes, line.from, line.to)) return null;
-	// An end at the very start of a line takes nothing from that line.
-	if (current.lineAt(to).from === to) to--;
-	const first = current.lineAt(from).number;
-	const last = current.lineAt(to).number;
-
-	const starting = currentBlocks.filter((b) => b.range.startLine >= first && b.range.startLine <= last);
-	const before = contentsOf(base, block.range);
-	const holding = starting.filter((b) => before !== "" && contentsOf(current, b.range) === before);
-	const filled = starting.filter((b) => contentsOf(current, b.range) !== "");
-	return holding.at(-1) ?? filled.at(-1) ?? starting.at(-1) ?? null;
+	const from = changes.mapPos(line.from, -1);
+	const to = changes.mapPos(line.to, 1);
+	return blockStartingIn(from, to, contentsOf(base, block.range), current, currentBlocks);
 }
 
 /** `changes` without the replacements that put back exactly what they took out (a deletion that
@@ -158,49 +180,86 @@ export function refreshKeys(
 }
 
 export class NoteTrack {
-	private readonly pending = new Map<string, PendingEdits>();
+	private readonly notes = new Map<string, NoteRecord>();
 
 	constructor(private readonly store: Pick<FoldStore, "get" | "set">) {}
 
-	/** Joins one typed, document-changing transaction onto `path`'s record. A change that does
-	 * not start from the record's current text (another pane, a fresh load) is never composed
-	 * onto it: the record is applied first and a new one started. */
-	typed(path: string, tr: Transaction): PendingEdits {
-		let entry = this.pending.get(path);
-		if (entry !== undefined && !entry.current.eq(tr.startState.doc)) {
-			this.refresh(path);
-			entry = undefined;
+	/** A pane now shows `path`. `doc` is the pane's text, or `null` when it does not hold the
+	 * note's text yet. A new pane counts as up to date with earlier outside changes. */
+	open(path: string, pane: object, doc: Text | null): NoteRecord {
+		let note = this.notes.get(path);
+		if (note === undefined) {
+			note = { path, current: doc, edits: null, outside: 0, panes: new Map() };
+			this.notes.set(path, note);
 		}
-		if (entry === undefined) {
-			entry = { path, base: tr.startState.doc, changes: tr.changes, current: tr.newDoc };
-			this.pending.set(path, entry);
-		} else {
-			entry.changes = entry.changes.compose(tr.changes);
-			entry.current = tr.newDoc;
-		}
-		return entry;
+		note.panes.set(pane, note.outside);
+		return note;
 	}
 
-	/** Call for a change that was not typed, before it is handled. One that only brings a pane to
-	 * the text already typed (Obsidian copying typing into another pane) leaves the record be. */
-	outsideChange(path: string, doc: Text): void {
-		const entry = this.pending.get(path);
-		if (entry !== undefined && !entry.current.eq(doc)) this.refresh(path);
+	/** A pane stopped showing the note. Refreshes the keys (unless `refresh` is false: the
+	 * plugin has unloaded) and drops the record with its last pane. */
+	close(note: NoteRecord, pane: object, refresh = true): void {
+		if (refresh) this.refresh(note.path);
+		note.panes.delete(pane);
+		if (note.panes.size === 0 && this.notes.get(note.path) === note) this.notes.delete(note.path);
 	}
 
-	/** Brings `path`'s stored keys up to date and drops its record. With no typed edits it does
+	/** Joins one typed, document-changing transaction onto the note's record. A change that
+	 * does not start from the record's current text (a pane not yet given another pane's typing,
+	 * a fresh load) is never composed onto it: the record is applied first and new edits
+	 * started. */
+	typed(note: NoteRecord, pane: object, tr: Transaction): void {
+		const inStep = note.current !== null && note.current.eq(tr.startState.doc);
+		if (inStep) note.panes.set(pane, note.outside);
+		else this.refresh(note.path);
+		note.edits =
+			inStep && note.edits !== null
+				? { base: note.edits.base, changes: note.edits.changes.compose(tr.changes) }
+				: { base: tr.startState.doc, changes: tr.changes };
+		note.current = tr.newDoc;
+	}
+
+	/** Call for a document change that was not typed, before it is handled. True for a copy: a
+	 * `set` that brings the pane to the text the note already has, with another pane open to
+	 * have copied it from and no outside change left for this pane to handle. Anything else is an outside change for this pane; one the note
+	 * does not have yet is counted, after the typed edits are applied to the keys. */
+	nonUserChange(note: NoteRecord, pane: object, tr: Transaction): boolean {
+		if (note.current !== null && note.current.eq(tr.newDoc)) {
+			const handled = note.panes.get(pane) === note.outside;
+			note.panes.set(pane, note.outside);
+			return handled && note.panes.size > 1 && tr.annotation(Transaction.userEvent) === "set";
+		}
+		this.refresh(note.path);
+		note.current = tr.newDoc;
+		note.outside++;
+		note.panes.set(pane, note.outside);
+		return false;
+	}
+
+	/** The stored folds as their keys would read after a refresh, without writing anything. */
+	foldsNow(path: string): StoredAnchor[] {
+		const record = this.store.get(path);
+		if (!record || record.folds.length === 0) return [];
+		const note = this.notes.get(path);
+		if (!note?.edits || !note.current) return record.folds;
+		return refreshKeys(record, note.edits.base, note.edits.changes, note.current).folds;
+	}
+
+	/** Brings `path`'s stored keys up to date with what was typed. With no typed edits it does
 	 * nothing. Returns the structure read for the newest text, if one was. Never throws. */
 	refresh(path: string): ReadStructure | null {
-		const entry = this.pending.get(path);
-		if (entry === undefined) return null;
-		this.pending.delete(path);
+		const note = this.notes.get(path);
+		if (!note?.edits || !note.current) return null;
+		const { base, changes } = note.edits;
+		const current = note.current;
+		note.edits = null;
 		try {
 			const record = this.store.get(path);
-			if (!record || (record.folds.length === 0 && record.dormant.length === 0) || entry.base.eq(entry.current)) return null;
-			const blocks = buildAnchors(entry.current.toString());
-			const next = refreshKeys(record, entry.base, entry.changes, entry.current, blocks);
+			if (!record || (record.folds.length === 0 && record.dormant.length === 0) || base.eq(current)) return null;
+			const blocks = buildAnchors(current.toString());
+			const next = refreshKeys(record, base, changes, current, blocks);
 			if (next !== record) this.store.set(path, next);
-			return { doc: entry.current, blocks };
+			return { doc: current, blocks };
 		} catch (err) {
 			console.error("persistent-folded-state: refreshing fold keys failed", err);
 			return null;
@@ -208,23 +267,25 @@ export class NoteTrack {
 	}
 
 	refreshAll(): void {
-		for (const path of [...this.pending.keys()]) this.refresh(path);
+		for (const path of [...this.notes.keys()]) this.refresh(path);
 	}
 
-	/** A note or folder was renamed: pending edits follow it. */
+	/** A note or folder was renamed: its record follows it. */
 	rename(oldPath: string, newPath: string): void {
-		for (const [path, entry] of [...this.pending]) {
+		for (const [path, note] of [...this.notes]) {
 			if (path !== oldPath && !path.startsWith(`${oldPath}/`)) continue;
-			this.pending.delete(path);
-			entry.path = `${newPath}${path.slice(oldPath.length)}`;
-			this.pending.set(entry.path, entry);
+			this.notes.delete(path);
+			note.path = `${newPath}${path.slice(oldPath.length)}`;
+			this.notes.set(note.path, note);
 		}
 	}
 
 	/** A note or folder was deleted: its pending edits are dropped. */
 	forget(path: string): void {
-		for (const key of [...this.pending.keys()]) {
-			if (key === path || key.startsWith(`${path}/`)) this.pending.delete(key);
+		for (const [key, note] of this.notes) {
+			if (key !== path && !key.startsWith(`${path}/`)) continue;
+			note.edits = null;
+			note.current = null;
 		}
 	}
 }

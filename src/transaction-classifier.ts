@@ -22,6 +22,10 @@
  * user one. No real CM6 *interactive* command (typing, paste, undo, redo, a fold command) ever
  * sets `userEvent` to "set" — that annotation is reserved for programmatic whole-buffer sets.
  *
+ * Obsidian also copies typing into a note's other pane as a "set" change. It is classified
+ * "non-user" here; the editor watcher tells such a copy from an outside change with the note's
+ * record (src/note-track.ts).
+ *
  * A transaction that doesn't change the document at all — a selection-only change, or a
  * transaction that only carries fold/unfold effects (CM6's own fold commands and the fold
  * gutter's click handler dispatch exactly that: `{ effects: [...] }` with no document change and
