@@ -117,6 +117,11 @@
  * `MarkdownView.prototype.setMode` so that coming back from Reading view keeps the editor's folds
  * and the Properties block. `onunload()` undoes it. It adds no command, setting or vault write.
  *
+ * Reading view folds: `ReadingClicks` (src/reading-clicks.ts) listens for clicks on the page's
+ * fold arrows in every window and wraps the Reading view's "Fold all" and "Unfold all", and sends
+ * what they changed to the pane's hidden editor, where the watcher records it. `onunload()`
+ * removes the listeners and wrappers.
+ *
  * Keys follow typing: `noteTrack` (src/note-track.ts) holds the typed edits the stored keys do not
  * know about yet. Every flush made here applies them first, and a rename or delete moves or drops
  * them with the note.
@@ -132,6 +137,7 @@ import { PersistentFoldedStateSettingTab } from "./settings-tab";
 import { createEditorWatcher } from "./editor-watcher";
 import { installModeSwitch } from "./mode-switch";
 import { NoteTrack } from "./note-track";
+import { ReadingClicks } from "./reading-clicks";
 import { restoreOnOpenWhenLoaded } from "./open-wait";
 import { LoadWaitRegistry, PassGate, normaliseLineEndings } from "./load-wait";
 import { createLoadWaitIo } from "./load-wait-host";
@@ -161,6 +167,12 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 	/** Test-only: the matcher options of both restore passes, so a test can hold a pass at a
 	 * yield. Set before calling `onload()`; left `undefined` in production. */
 	matcherOptions?: Parameters<typeof createEditorWatcher>[0]["matcherOptions"];
+	/** Test-only: whether a DOM event is the user's, for the embed recorder and the Reading view
+	 * clicks, since jsdom marks every event untrusted. Read at each event; left
+	 * `undefined` (`event.isTrusted`) in production. */
+	isTrusted?: (event: Event) => boolean;
+	/** Passes Reading view folds on. Created in `onload()`, disposed in `onunload()`. */
+	private readingClicks: ReadingClicks | null = null;
 	/** PR-4: records the user's folds inside embeds. Created in `onload()`, disposed in `onunload()`. */
 	private embedRecorder: EmbedFoldRecorder | null = null;
 	/** PR-5: puts the recorded folds back as each embed renders. Created in `onload()`, disposed in `onunload()`. */
@@ -252,6 +264,22 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 		this.app.workspace.updateOptions();
 		this.undoModeSwitch = installModeSwitch(MarkdownView.prototype, diagnosticSink);
 
+		// Reading view folds, in the main window, the pop-outs already open and those opened
+		// later. A pane may appear (or be loaded) after this, so what is open is looked at again
+		// whenever the layout or the active note changes.
+		// Both recorders read the seam at each event.
+		const isTrusted = (event: Event): boolean => this.isTrusted?.(event) ?? event.isTrusted;
+		const readingClicks = new ReadingClicks({ workspace: this.app.workspace, isTrusted });
+		this.readingClicks = readingClicks;
+		readingClicks.attach(window);
+		readingClicks.scan();
+		this.app.workspace.onLayoutReady(() => readingClicks.scan());
+		this.registerEvent(this.app.workspace.on("layout-change", () => readingClicks.scan()));
+		this.registerEvent(this.app.workspace.on("active-leaf-change", () => readingClicks.scan()));
+		this.registerEvent(this.app.workspace.on("file-open", () => readingClicks.scan()));
+		this.registerEvent(this.app.workspace.on("window-open", (_win, popout) => readingClicks.attach(popout)));
+		this.registerEvent(this.app.workspace.on("window-close", (_win, popout) => readingClicks.detach(popout)));
+
 		// E12: a mobile app kill, backgrounding the app or switching tabs can all end a session
 		// without `onunload` ever running — flush at once (not after the 150ms debounce) on each.
 		// `flushAtOnce` logs rather than throwing on a rejection (e.g. a full disk): the store has
@@ -304,6 +332,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 			resolveLink,
 			positionOf,
 			diagnosticLog: diagnosticSink,
+			isTrusted,
 		});
 		this.embedRecorder = recorder;
 		recorder.attach(document);
@@ -426,6 +455,8 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 		this.passGate.cancelAll();
 		this.undoModeSwitch?.();
 		this.undoModeSwitch = null;
+		this.readingClicks?.dispose();
+		this.readingClicks = null;
 		// E9: no embed listener or observer outlives the plugin, and nothing queued is recorded.
 		this.embedRecorder?.dispose();
 		this.embedRecorder = null;

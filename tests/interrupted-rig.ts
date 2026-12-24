@@ -113,9 +113,11 @@ export interface PluginRigOptions {
 	/** Saved data shared with an earlier instance. */
 	disk?: { data: Saved | null; saves: number };
 	held?: boolean;
+	/** Run on the app before the plugin loads: what is already open then. */
+	beforeLoad?: (app: App) => void;
 }
 
-export async function makePluginRig({ files = {}, guardDelaysMs = [50, 200], disk, held = true }: PluginRigOptions = {}) {
+export async function makePluginRig({ files = {}, guardDelaysMs = [50, 200], disk, held = true, beforeLoad }: PluginRigOptions = {}) {
 	const saved = disk ?? { data: { version: 1, files: structuredClone(files) }, saves: 0 };
 	const app = new App();
 	const vault = app.vault as unknown as Vault;
@@ -132,6 +134,7 @@ export async function makePluginRig({ files = {}, guardDelaysMs = [50, 200], dis
 	plugin.guardDelaysMs = guardDelaysMs;
 	plugin.matcherOptions = { workUnitsPerYield: 1, yieldForWork: gate.yieldForWork };
 	const register = vi.spyOn(plugin, "registerEditorExtension");
+	beforeLoad?.(app);
 	await plugin.onload();
 	const watcher = register.mock.calls[0][0] as Extension;
 	const sets = vi.spyOn(plugin.store, "set");

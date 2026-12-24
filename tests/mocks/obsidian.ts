@@ -191,6 +191,8 @@ export class MarkdownView {
 	getState(): Record<string, unknown> {
 		return { file: this.file?.path, mode: this.mode, source: this.sourceMode };
 	}
+	/** Real `MarkdownView.previewMode`; a test that needs a page sets a `MockPreviewView`. */
+	previewMode?: unknown;
 	/** Real `TextFileView.data` / `getViewData()`: the note's current text. A test sets `data`. */
 	data = "";
 	getViewData(): string {
@@ -201,6 +203,192 @@ export class MarkdownView {
 	}
 	readingSurface(): HTMLElement {
 		return this.containerEl.querySelector(".markdown-reading-view") as HTMLElement;
+	}
+}
+
+// --- Reading view (PR-10) -----------------------------------------------------------------------
+
+const PAGE_ITEM = /^(\s*)(?:[-*+]|\d+[.)]) (.*)$/;
+const PAGE_HEADING = /^(#{1,6}) /;
+
+interface PageSection {
+	/** 0-based first line. */
+	start: number;
+	lines: number;
+	el: HTMLElement;
+}
+
+/**
+ * The page of a Reading view, as far as Obsidian 1.15.1's `app.js` shows it: one section per
+ * heading, list or line, arrows that toggle `is-collapsed` inside the click event (cancelling it,
+ * not stopping it), a fold list read from the drawn sections only, and an `applyFoldInfo` that waits
+ * for the render to finish. A test draws the page with `render()`; `render(n)` stops it halfway.
+ */
+export class MockPreviewRenderer {
+	text = "";
+	lastText: string | null = null;
+	readonly previewEl: HTMLElement;
+	private sections: PageSection[] = [];
+	private waiting: (() => void)[] = [];
+	private complete = false;
+
+	constructor(
+		host: HTMLElement,
+		private readonly onFoldChange: () => void
+	) {
+		this.previewEl = host.ownerDocument.createElement("div");
+		this.previewEl.className = "markdown-preview-view markdown-rendered";
+		host.append(this.previewEl);
+		this.previewEl.addEventListener("click", (event) => this.onClick(event));
+	}
+
+	set(text: string): void {
+		this.text = text;
+		this.complete = false;
+	}
+
+	/** Draws the sections that start before line `upTo`; with no argument, the whole page. Folds
+	 * stay on the lines that still read the same, checkbox marks aside. */
+	render(upTo?: number): void {
+		const lines = this.text.split("\n");
+		const unmarked = (line: string | undefined): string | undefined => line?.replace(/\[.\]/, "[ ]");
+		const before = new Set(this.collapsedLines().map((line) => unmarked(this.lastText?.split("\n")[line])));
+		const doc = this.previewEl.ownerDocument;
+		this.sections = [];
+		let index = 0;
+		while (index < Math.min(upTo ?? lines.length, lines.length)) {
+			const start = index;
+			const el = doc.createElement("div");
+			if (PAGE_ITEM.test(lines[index])) {
+				const stack: { indent: number; li: HTMLElement }[] = [];
+				const root = doc.createElement("ul");
+				el.append(root);
+				for (let match; index < lines.length && (match = PAGE_ITEM.exec(lines[index])); index++) {
+					const indent = match[1].length;
+					while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+					let list: HTMLElement = root;
+					const parent = stack[stack.length - 1]?.li;
+					if (parent) {
+						list = parent.querySelector(":scope > ul") ?? parent.appendChild(doc.createElement("ul"));
+						if (!parent.querySelector(":scope > .list-collapse-indicator")) parent.prepend(this.arrow("list-collapse-indicator"));
+					}
+					const li = list.appendChild(doc.createElement("li"));
+					li.dataset.line = String(index - start);
+					li.append(Object.assign(doc.createElement("span"), { textContent: match[2] }));
+					stack.push({ indent, li });
+				}
+			} else {
+				const level = PAGE_HEADING.exec(lines[index])?.[1].length;
+				const block = el.appendChild(doc.createElement(level ? `h${level}` : "p"));
+				block.append(Object.assign(doc.createElement("span"), { textContent: lines[index] }));
+				if (level) block.prepend(this.arrow("heading-collapse-indicator"));
+				index++;
+			}
+			this.sections.push({ start, lines: index - start, el });
+		}
+		this.previewEl.replaceChildren(...this.sections.map((section) => section.el));
+		this.lastText = this.text;
+		this.complete = upTo === undefined;
+		for (const block of this.foldable()) if (before.has(unmarked(lines[block.line]))) block.el.classList.add("is-collapsed");
+		if (this.complete) this.waiting.splice(0).forEach((callback) => callback());
+	}
+
+	/** The arrow of the block on 0-based line `line`. */
+	arrowAt(line: number): HTMLElement {
+		const found = this.foldable().find((block) => block.line === line);
+		if (!found) throw new Error(`the page has no arrow on line ${line}`);
+		return found.el.querySelector(":scope > .collapse-indicator") as HTMLElement;
+	}
+
+	getFoldInfo(): { folds: { from: number; to: number }[]; lines: number } {
+		return { folds: this.collapsedLines().map((line) => ({ from: line, to: line + 1 })), lines: this.text.split("\n").length };
+	}
+
+	applyFoldInfo(info: { folds: { from: number }[]; lines: number } | null): void {
+		if (info && info.lines !== this.text.split("\n").length) return;
+		const apply = (): void => {
+			const folded = new Set(info?.folds.map((fold) => fold.from));
+			for (const block of this.foldable()) block.el.classList.toggle("is-collapsed", folded.has(block.line));
+		};
+		if (this.complete) apply();
+		else this.waiting.push(apply);
+	}
+
+	/** Folds or unfolds every block of a kind: Fold all, Unfold all, and a fold setting turned
+	 * off. */
+	setAll(kind: "heading" | "list", collapsed: boolean): void {
+		for (const block of this.foldable()) if (block.kind === kind) block.el.classList.toggle("is-collapsed", collapsed);
+		this.onFoldChange();
+	}
+
+	/** A search or a link opens the block on `line`. */
+	reveal(line: number): void {
+		this.foldable().find((block) => block.line === line)?.el.classList.remove("is-collapsed");
+		this.onFoldChange();
+	}
+
+	private arrow(cls: string): HTMLElement {
+		const el = this.previewEl.ownerDocument.createElement("span");
+		el.className = `${cls} collapse-indicator collapse-icon`;
+		el.append(this.previewEl.ownerDocument.createElement("i"));
+		return el;
+	}
+
+	/** The drawn blocks that have an arrow. */
+	private foldable(): { line: number; kind: "heading" | "list"; el: Element }[] {
+		return this.sections.flatMap((section) =>
+			Array.from(section.el.querySelectorAll(".collapse-indicator")).map((arrow) => {
+				const el = arrow.parentElement as HTMLElement;
+				const kind = arrow.classList.contains("list-collapse-indicator") ? ("list" as const) : ("heading" as const);
+				return { line: section.start + Number(el.dataset.line ?? 0), kind, el };
+			})
+		);
+	}
+
+	private collapsedLines(): number[] {
+		return this.foldable()
+			.filter((block) => block.el.classList.contains("is-collapsed"))
+			.map((block) => block.line);
+	}
+
+	private onClick(event: MouseEvent): void {
+		const arrow = (event.target as Element).closest(".collapse-indicator");
+		if (!arrow || event.button !== 0 || event.defaultPrevented) return;
+		event.preventDefault();
+		arrow.parentElement?.classList.toggle("is-collapsed");
+		this.onFoldChange();
+	}
+}
+
+/** A Markdown view's `previewMode`. `foldAll` and `unfoldAll` live on the prototype, as in
+ * Obsidian. */
+export class MockPreviewView {
+	readonly type = "preview" as const;
+	readonly renderer: MockPreviewRenderer;
+
+	constructor(view: MarkdownView, onFoldChange: () => void = () => {}) {
+		this.renderer = new MockPreviewRenderer(view.readingSurface(), onFoldChange);
+	}
+	set(data: string, clear: boolean): void {
+		if (clear || data !== this.renderer.text) this.renderer.set(data);
+	}
+	getFoldInfo(): { folds: { from: number; to: number }[]; lines: number } {
+		return this.renderer.getFoldInfo();
+	}
+	applyFoldInfo(info: { folds: { from: number }[]; lines: number } | null): void {
+		this.renderer.applyFoldInfo(info);
+	}
+	show(): void {}
+	hide(): void {}
+	foldAll(): string {
+		this.renderer.setAll("heading", true);
+		this.renderer.setAll("list", true);
+		return "folded all";
+	}
+	unfoldAll(): string {
+		this.renderer.setAll("heading", false);
+		this.renderer.setAll("list", false);
+		return "unfolded all";
 	}
 }
 
