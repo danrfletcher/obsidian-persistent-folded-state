@@ -26,6 +26,11 @@
  * not by key, because a stored key may still be the old one. Every dispatched effect carries
  * `OWN_FOLD_ANNOTATION` (src/fold-recorder.ts), so it is never mistaken for a user fold.
  *
+ * A block opened to show a find match, a search result or a link's target is listed for its pane
+ * (src/highlight-unfold.ts). The open pass neither folds it nor leaves it waiting, and showing the
+ * stored folds again after a pane copy leaves it open. A settled pass, after an outside change,
+ * takes no account of the list.
+ *
  * A pass is out of date when its pane is gone or shows another note (even if that note comes
  * back), a newer outside change has landed, the record was forgotten, deleted or moved, or the
  * plugin unloaded (`stopReason`). It then stops at its next yield, folds nothing and writes
@@ -61,7 +66,8 @@ import { reconcileNativeRestore } from "./vault-lifecycle";
 import { foldDescriber } from "./describe-fold";
 import { matchAnchors, type MatcherOptions, type MatchResult } from "./matcher";
 import { planRestore } from "./restore-plan";
-import { hasUserFolds, OWN_FOLD_ANNOTATION } from "./fold-recorder";
+import { hasUserFolds, OWN_FOLD_ANNOTATION, userFoldEffects } from "./fold-recorder";
+import { highlightedLines } from "./highlight-unfold";
 import { hashText, type FoldStore } from "./fold-store";
 import {
 	addDormant,
@@ -404,10 +410,10 @@ export function logActions(view: EditorView, tr: Transaction, path: string, stor
 	const byLine = new Map(blocks.map((block) => [block.range.startLine, block]));
 	const describe = foldDescriber(tr.state, blocks);
 	const ops: PassAction[] = [];
-	for (const effect of tr.effects) {
-		if (!effect.is(foldEffect) && !effect.is(unfoldEffect)) continue;
-		const line = doc.lineAt(effect.value.from).number;
-		const block = byLine.get(line) ?? { anchor: describe(effect.value), range: { startLine: line, endLine: line } };
+	for (const effect of userFoldEffects(tr)) {
+		const value = effect.value as { from: number; to: number };
+		const line = doc.lineAt(value.from).number;
+		const block = byLine.get(line) ?? { anchor: describe(value), range: { startLine: line, endLine: line } };
 		ops.push({ folded: effect.is(foldEffect), block });
 	}
 	for (const log of logs) {
@@ -676,8 +682,8 @@ function isEmptyRecord(record: FileFoldRecord | undefined): boolean {
 
 /**
  * The second stage of both passes (see the file comment). Dispatches the folds and writes the
- * record once. `unfoldUnmatched` (the open pass, E4) also unfolds every fold on screen that
- * neither a match nor a stored fold claims. The caller has checked the pass is still current.
+ * record once. `openPass` (E4) also unfolds every fold on screen that neither a match nor a
+ * stored fold claims, and leaves the pane's highlighted blocks open. The caller has checked the pass is still current.
  */
 export function finishPass(
 	view: EditorView,
@@ -685,7 +691,7 @@ export function finishPass(
 	pass: MatchedPass,
 	store: FoldStore,
 	noteTrack: NoteTrack | undefined,
-	unfoldUnmatched: boolean,
+	openPass: boolean,
 ): FinishedPass {
 	const { log } = run;
 	const doc = view.state.doc;
@@ -731,12 +737,14 @@ export function finishPass(
 		cursorLine: cursorLineOf(view),
 		liveAnchorKeys: keys,
 	});
-	const toFold = plan.toFold.map((t) => t.range);
+	const opened = openPass ? highlightedLines(view, blocks) : new Set<number>();
+	const notOpened = (range: LineRange): boolean => !opened.has(range.startLine);
+	const toFold = plan.toFold.map((t) => t.range).filter(notOpened);
 
 	const stored = blocks.filter((block) => keys.has(anchorKey(block.anchor)));
 	const storedStarts = new Set(stored.map((block) => block.range.startLine));
 	const protectedRanges = [...found.map((i) => blocks[i].range), ...stored.map((block) => block.range)].filter((r) => r.endLine > r.startLine);
-	const toUnfold = unfoldUnmatched
+	const toUnfold = openPass
 		? reconcileNativeRestore(live, protectedRanges).toUnfold.filter((r) => !storedStarts.has(r.startLine))
 		: [];
 	dispatchFolds(view, toFold, toUnfold);
@@ -744,7 +752,7 @@ export function finishPass(
 	noteTrack?.rekeyed(log.path, end);
 	store.set(log.path, record);
 	endPass(view, run);
-	return { doc: end, blocks, toFold, deferred: plan.deferred.map((t) => t.range), protectedRanges };
+	return { doc: end, blocks, toFold, deferred: plan.deferred.map((t) => t.range).filter(notOpened), protectedRanges };
 }
 
 /** A settled pass is ending without a match. Unless a newer outside change has its own pass
@@ -913,17 +921,18 @@ export async function restoreSettledChange(
 /**
  * Shows the stored folds again in a pane that was just given another pane's typing: folds every
  * block of `blocks` (the structure of the pane's text) that one of `folds` names and that is not
- * folded already, and returns the ones the cursor is inside as waiting folds. No matching, no
- * store write; the fold transaction is tagged as the plugin's own.
+ * folded already, and returns the ones the cursor is inside as waiting folds. A highlighted block
+ * of the pane is left open and does not wait. No matching, no store write; the fold transaction is tagged as the plugin's own.
  */
 export function showStoredFolds(view: EditorView, folds: readonly StoredAnchor[], blocks: readonly AnchoredBlock[]): DeferredFoldTarget[] {
 	const byKey = new Map(blocks.map((block, index) => [anchorKey(block.anchor), index]));
 	const stored: Anchor[] = [];
 	const matches: MatchResult[] = [];
+	const opened = highlightedLines(view, blocks);
 	for (const raw of folds) {
 		const anchor = parseAnchor(raw);
 		const target = anchor ? byKey.get(anchorKey(anchor)) : undefined;
-		if (!anchor || target === undefined) continue;
+		if (!anchor || target === undefined || opened.has(blocks[target].range.startLine)) continue;
 		stored.push(anchor);
 		matches.push({ tier: "exact", target });
 	}

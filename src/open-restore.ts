@@ -47,6 +47,10 @@
  * the guard is given what must never be unfolded apart from what it may (re)fold, which is only
  * what this pass folded. A fold the user made during the pass is stored, so it is protected.
  *
+ * A block opened to show a find match, a search result or a link's target is listed for its pane
+ * (src/highlight-unfold.ts). Neither branch nor any guard check folds it, so it stays open until
+ * the pane shows another note or the user folds it.
+ *
  * G13 on open: `cursorLineOf` is still read and passed through to `planRestore`, so a block the
  * cursor already sits inside (Obsidian restores cursor position too) is deferred rather than
  * force-folded right under it, same as the live-edit path. What this file does *not* do is track
@@ -63,6 +67,7 @@ import { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { anchorKey, buildAnchors, parseAnchor, type AnchoredBlock, type LineRange } from "./anchors";
 import { liveFoldedLineRanges } from "./live-folds";
+import { highlightedLines } from "./highlight-unfold";
 import type { MatcherOptions } from "./matcher";
 import { hashText, type FoldStore } from "./fold-store";
 import { checkPassCurrent, cursorLineOf, dispatchFolds, finishPass, matchStored, PassStopped, startPass, stopPass } from "./fold-restorer";
@@ -279,7 +284,8 @@ function rangeKey(r: LineRange): string {
  * `NATIVE_RESTORE_GUARD_DELAYS_MS`).
  *
  * `foldTargets` is what the open pass folded (never a G13-deferred or merely matched range), the
- * only thing a check ever (re)folds, skipping one the cursor is inside.
+ * only thing a check ever (re)folds, skipping one the cursor is inside and one a highlight has
+ * opened (src/highlight-unfold.ts).
  *
  * `protectedRanges` is every range the match decided on (deferred included) and is never unfolded;
  * neither is `knownLiveAtOpen`, what was live right after the open pass's own dispatch.
@@ -326,6 +332,8 @@ export function scheduleNativeRestoreGuard(
 	const reverted = new Set<string>();
 	// The first check unfolds every stale fold; a later one only alongside a missing target.
 	let unfoldDecided = false;
+	// Set when Obsidian replaces the folds (`sweep`), until the next check.
+	let replaced = false;
 	/** Forgets what earlier checks saw: the pane's folds are no longer the ones they saw. */
 	const reset = (): void => {
 		everLive.clear();
@@ -383,8 +391,11 @@ export function scheduleNativeRestoreGuard(
 			else if (everLive.has(key) && !nativeChurn) reverted.add(key); // opened without a fold effect
 		}
 
+		// A block a highlight opened stays open. It still counts as missing above, so a stale
+		// fold that appears with it is undone.
+		const opened = highlightedLines(live, candidates);
 		const toFold = targets.filter((target) => {
-			if (reverted.has(rangeKey(target))) return false;
+			if (opened.has(target.startLine) || reverted.has(rangeKey(target))) return false;
 			if (nativeFolded.some((n) => sameRange(n, target))) return false; // already live
 			// G13 holds at check time too, not just at open time — the cursor is read fresh.
 			return !(cursorLine !== null && target.startLine <= cursorLine && cursorLine <= target.endLine);
@@ -394,8 +405,12 @@ export function scheduleNativeRestoreGuard(
 
 		dispatchFolds(live, toFold, toUnfold);
 		// T1: native restore's unfold of a target was recorded as the user's; put its anchor
-		// back. Nothing is written for a target whose anchor is still stored.
-		if (toFold.length > 0) reportCountChange("applied", liveText.length, () => restoreRefoldedAnchors(store, path, candidates, toFold));
+		// back. That includes a target Obsidian unfolded and a highlight has opened since,
+		// which is not refolded. Nothing is written for a target whose anchor is still stored.
+		const unfolded = replaced ? targets.filter((target) => opened.has(target.startLine) && !reverted.has(rangeKey(target))) : [];
+		replaced = false;
+		const putBack = [...toFold, ...unfolded];
+		if (putBack.length > 0) reportCountChange("applied", liveText.length, () => restoreRefoldedAnchors(store, path, candidates, putBack));
 		if (toUnfold.length > 0) reportCountChange("cleaned", liveText.length, () => cleanupSpuriousNativeFolds(store, path, candidates, toUnfold));
 	};
 	// Runs one store correction and reports it only if it moved the stored fold count the way its
@@ -414,7 +429,10 @@ export function scheduleNativeRestoreGuard(
 	paneGuards.set(view, {
 		path,
 		userEnded: () => actedBeforeRestart || actedSince(view),
-		sweep: reset,
+		sweep: () => {
+			reset();
+			replaced = true;
+		},
 		retire: () => {
 			retired = true;
 		},
@@ -450,7 +468,8 @@ function everyKeyNamesABlock(folds: readonly StoredAnchor[], candidates: readonl
 }
 
 /** G8 (hash unchanged, every stored key names a block): applies `folds` as stored, with no
- * matching at all, by looking each up among `candidates`, the blocks of the pane's text. Only ever folds (idempotently); never
+ * matching at all, by looking each up among `candidates`, the blocks of the pane's text. A block a
+ * highlight opened is left open. Only ever folds (idempotently); never
  * unfolds anything Obsidian's own native restore already applied (E4's "native restore is left
  * alone" for the unchanged case). */
 function applyStoredFoldsVerbatim(view: EditorView, folds: readonly StoredAnchor[], candidates: readonly AnchoredBlock[]): void {
@@ -460,12 +479,13 @@ function applyStoredFoldsVerbatim(view: EditorView, folds: readonly StoredAnchor
 	}
 
 	const nativeFolded = liveFoldedLineRanges(view.state);
+	const opened = highlightedLines(view, candidates);
 	const toFold: LineRange[] = [];
 	for (const raw of folds) {
 		const anchor = parseAnchor(raw);
 		if (!anchor) continue;
 		const range = rangeByKey.get(anchorKey(anchor));
-		if (!range) continue;
+		if (!range || opened.has(range.startLine)) continue;
 		if (nativeFolded.some((native) => sameRange(native, range))) continue; // already live
 		toFold.push(range);
 	}

@@ -19,6 +19,9 @@
  *   to the text the note already has, with no outside change left for this pane to handle), not
  *   an outside change: no match and no store write. It is treated as typing, and the pane shows
  *   the stored folds again once the copies settle.
+ * - looked at for highlight marks (a find match, a search result, a link's target): the blocks
+ *   they reach are listed for the pane (src/highlight-unfold.ts), and the unfolds that come with
+ *   them are not the user's.
  * - checked for fold/unfold effects (src/fold-recorder.ts) and recorded against the open file's
  *   path, read once per update from Obsidian's own `editorInfoField` — not tracked separately.
  * - classified (src/transaction-classifier.ts); a "non-user" classification (a document change
@@ -138,7 +141,8 @@ import { ViewPlugin, type EditorView, type ViewUpdate, type PluginValue } from "
 import { editorInfoField } from "obsidian";
 import { classifyTransaction } from "./transaction-classifier";
 import { seeModeSwitch } from "./mode-switch";
-import { hasUserFolds, recordFoldEffects } from "./fold-recorder";
+import { hasUserFolds, recordFoldEffects, userFoldEffects } from "./fold-recorder";
+import { highlightRanges, keepHighlights, listHighlighted, moveHighlights, unlistHighlighted } from "./highlight-unfold";
 import { NoteTrack, type NoteRecord } from "./note-track";
 import { SettleDebouncer } from "./settle-debounce";
 import {
@@ -212,11 +216,13 @@ export interface EditorWatcherDeps {
 	loadGuard?: { gate: PassGate<EditorView>; makeIo: (view: EditorView, path: string) => LoadWaitIo };
 }
 
+function activeMarkdownFile(view: EditorView) {
+	const file = view.state.field(editorInfoField, false)?.file;
+	return file && file.extension === "md" ? file : null;
+}
+
 function activeMarkdownPath(view: EditorView): string | null {
-	const info = view.state.field(editorInfoField, false);
-	const file = info?.file;
-	if (!file || file.extension !== "md") return null;
-	return file.path;
+	return activeMarkdownFile(view)?.path ?? null;
 }
 
 /** The `NoteTrack` of each store, for callers that pass none: panes on one store share one. */
@@ -271,11 +277,12 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 
 	/** Notes `tr`'s untagged fold effects on the pane's task. */
 	function noteFoldEffects(view: EditorView, tr: Transaction): void {
-		if (!hasUserFolds(tr)) return;
+		const effects = userFoldEffects(tr);
+		if (effects.length === 0) return;
 		const task = taskOf(view);
 		task.acted = true;
-		if (task.unfoldedAll && tr.effects.some((effect) => effect.is(foldEffect))) task.restored = true;
-		if (tr.effects.some((effect) => effect.is(unfoldEffect)) && foldedRanges(tr.state).size === 0) task.unfoldedAll = true;
+		if (task.unfoldedAll && effects.some((effect) => effect.is(foldEffect))) task.restored = true;
+		if (effects.some((effect) => effect.is(unfoldEffect)) && foldedRanges(tr.state).size === 0) task.unfoldedAll = true;
 	}
 
 	/** The wait's view of the outside world for `view`: whatever `makeIo` builds, except the pane's
@@ -334,6 +341,7 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 			// state's lines are still there.
 			task.loaded = view.contentDOM.firstChild !== null;
 			restartNativeRestoreGuard(view, opened);
+			keepHighlights(view, activeMarkdownFile(view));
 			if (opened) this.note = noteTrack.open(opened, this, view.state.doc);
 
 			// PR-3 (E2): text that arrives through `EditorView.setState` gives no transaction, so
@@ -650,6 +658,8 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 				this.moveTo(path, classifyTransaction(first) === "non-user" ? null : update.startState.doc);
 			}
 			keepPassLog(update.view, path);
+			const file = activeMarkdownFile(update.view);
+			keepHighlights(update.view, file);
 			// Read now: the mark is gone by the time anything deferred runs.
 			const switching = seeModeSwitch(update.view, update.transactions);
 			if (!switching) for (const tr of update.transactions) noteFoldEffects(update.view, tr);
@@ -663,6 +673,13 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 			for (const tr of update.transactions) {
 				try {
 					const cls = classifyTransaction(tr);
+					moveHighlights(update.view, tr);
+					const marked = highlightRanges(tr);
+					if (file && marked.length > 0) listHighlighted(update.view, file, tr.state.doc, marked);
+					if (!stale && !switching) {
+						const folded = userFoldEffects(tr).flatMap((effect) => (effect.is(foldEffect) ? [tr.state.doc.lineAt(effect.value.from).number] : []));
+						unlistHighlighted(update.view, tr.state.doc, folded);
+					}
 					// The typed edit joins the record before the refresh, so a transaction that
 					// both types and folds is described in `tr.state`.
 					if (cls === "user" && this.note) noteTrack.typed(this.note, this, tr);

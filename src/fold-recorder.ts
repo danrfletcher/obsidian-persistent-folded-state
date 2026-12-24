@@ -13,6 +13,10 @@
  * regardless of the transaction's classification under src/transaction-classifier.ts (which only
  * concerns the settle-debounce timer, not fold recording).
  *
+ * An unfold that arrives with highlight marks is Obsidian opening a block to show a find match, a
+ * search result or a link's target (src/highlight-unfold.ts). It is not the user's: nothing is
+ * stored or logged for it (`userFoldEffects`).
+ *
  * R4: only the fold/unfold effects actually present *in this transaction* change stored state —
  * never-break rule 2, "only the user's own fold or unfold changes stored state". Earlier this
  * rewrote the entire stored `folds` list from CM6's own live fold set on every fold/unfold,
@@ -37,13 +41,14 @@
  * either name the wrong block or throw past the old document's end.
  */
 import { Annotation } from "@codemirror/state";
-import type { Transaction } from "@codemirror/state";
+import type { StateEffect, Transaction } from "@codemirror/state";
 import { foldEffect, unfoldEffect } from "@codemirror/language";
 import type { StoredAnchor } from "./types";
 import type { FoldStore } from "./fold-store";
 import { hashText } from "./fold-store";
 import { anchorKey, parseAnchor } from "./anchors";
 import { foldDescriber } from "./describe-fold";
+import { highlightRanges } from "./highlight-unfold";
 import type { ReadStructure } from "./note-track";
 import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } from "./diagnostic-log";
 
@@ -56,15 +61,23 @@ import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } 
  * dispatch. Exported so that future PR can dispatch with `annotations: OWN_FOLD_ANNOTATION.of(true)`. */
 export const OWN_FOLD_ANNOTATION = Annotation.define<true>();
 
+/** The user's own folds and unfolds in `tr`, in the transaction's order: none of the plugin's
+ * own, and no unfold that came with highlight marks. */
+export function userFoldEffects(tr: Transaction): StateEffect<unknown>[] {
+	if (tr.annotation(OWN_FOLD_ANNOTATION)) return [];
+	const highlight = highlightRanges(tr).length > 0;
+	return tr.effects.filter((effect) => effect.is(foldEffect) || (!highlight && effect.is(unfoldEffect)));
+}
+
 /** True for a transaction carrying the user's own fold or unfold: the only kind recorded. */
 export function hasUserFolds(tr: Transaction): boolean {
-	return !tr.annotation(OWN_FOLD_ANNOTATION) && tr.effects.some((effect) => effect.is(foldEffect) || effect.is(unfoldEffect));
+	return userFoldEffects(tr).length > 0;
 }
 
 /** Processes one transaction's fold/unfold effects for `path`, updating `store` in place. A
- * no-op — reads nothing, writes nothing — for a transaction carrying no fold/unfold effects at
- * all, or one tagged with `OWN_FOLD_ANNOTATION` (not the user's own action — E11). When a
- * fold/unfold effect is present, each one is applied individually against the existing stored
+ * no-op — reads nothing, writes nothing — for a transaction carrying no fold/unfold effect of the
+ * user's (`userFoldEffects`): none at all, one tagged with `OWN_FOLD_ANNOTATION` (E11), or only the
+ * unfolds of a highlight. When a fold/unfold effect of the user's is present, each one is applied individually against the existing stored
  * list, keyed by `anchorKey` — see the file comment (R4) for why that, rather than rewriting the
  * whole list from CM6's live fold set, is what keeps this to only the user's own change. A
  * stored entry that isn't a well-formed `Anchor` (a PR-2-era raw-text record) has no key to
@@ -98,7 +111,7 @@ export function recordFoldEffects(store: FoldStore, path: string, tr: Transactio
 	const revived = new Set<string>();
 	// One parse for every effect in the transaction.
 	const describe = foldDescriber(tr.state, read?.doc.eq(tr.state.doc) ? read.blocks : undefined);
-	for (const effect of tr.effects) {
+	for (const effect of userFoldEffects(tr)) {
 		if (effect.is(foldEffect)) {
 			const anchor = describe(effect.value);
 			const key = anchorKey(anchor);
