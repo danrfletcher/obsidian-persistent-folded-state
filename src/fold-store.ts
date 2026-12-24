@@ -270,6 +270,8 @@ export function hashText(text: string): string {
 }
 
 export class FoldStore {
+	private readonly removed = new Map<string, number>();
+	private allRemoved = 0;
 	private files = new Map<string, FileFoldRecord>();
 	/** Embed records by `embedMapKey(identity)`. Untouched by `handleRename`, `handleDelete` and
 	 * `pruneOrphans`: those treat keys as file paths. The embed twins (`handleEmbedRename`,
@@ -510,6 +512,7 @@ export class FoldStore {
 	 * immediate flush. Nothing found means nothing written. */
 	forgetNote(path: string): { note: boolean; embeds: number } {
 		const note = this.files.delete(path);
+		if (note) this.noteRemoved(path);
 		const embeds = this.removeEmbedsForHost(path);
 		if (note || embeds > 0) {
 			this.dirty = true;
@@ -529,6 +532,16 @@ export class FoldStore {
 		return removed;
 	}
 
+	/** How often `path`'s record has been forgotten, deleted or moved. A restore pass that began
+	 * under another count must not write `path` again, even if a new record is there by then. */
+	removals(path: string): number {
+		return this.allRemoved + (this.removed.get(path) ?? 0);
+	}
+
+	private noteRemoved(path: string): void {
+		this.removed.set(path, (this.removed.get(path) ?? 0) + 1);
+	}
+
 	/** Replaces the whole record for `path`. Schedules a debounced flush (E9/E12) — this is the
 	 * hot path for ordinary fold recording in a later PR, so it never writes synchronously.
 	 *
@@ -546,6 +559,7 @@ export class FoldStore {
 	 * at once — a user-triggered forget should never be lost to a later kill. */
 	forget(path: string): boolean {
 		if (!this.files.delete(path)) return false;
+		this.noteRemoved(path);
 		this.dirty = true;
 		this.flushAndLog();
 		return true;
@@ -560,6 +574,7 @@ export class FoldStore {
 		const count = this.files.size;
 		if (count === 0 && this.embeds.size === 0) return 0;
 		this.files.clear();
+		this.allRemoved++;
 		this.embeds.clear();
 		this.embedsRevision++;
 		this.dirty = true;
@@ -590,6 +605,8 @@ export class FoldStore {
 		for (const [source, incoming] of Object.entries(before)) {
 			if (!moved(source)) continue;
 			const destination = `${newPath}${source.slice(oldPath.length)}`;
+			this.noteRemoved(source);
+			this.noteRemoved(destination);
 			const lost = before[destination];
 			if (lost === undefined || moved(destination) || lost.folds.length === 0) continue;
 			this.logRemoved("vault", destination, recordCounts(lost), recordCounts(incoming));
@@ -606,6 +623,7 @@ export class FoldStore {
 		if (!(path in before) && !Object.keys(before).some((p) => p.startsWith(prefix))) return false;
 		const after = deleteFiles(before, path);
 		this.files = new Map(Object.entries(after));
+		for (const gone of Object.keys(before)) if (!(gone in after)) this.noteRemoved(gone);
 		this.dirty = true;
 		this.flushAndLog();
 		this.logDroppedNotes("vault", before, after);

@@ -117,7 +117,7 @@
  * know about yet. Every flush made here applies them first, and a rename or delete moves or drops
  * them with the note.
  */
-import { Events, Plugin } from "obsidian";
+import { editorInfoField, Events, Plugin } from "obsidian";
 import type { TFile } from "obsidian";
 import type { EditorView } from "@codemirror/view";
 import { FoldStore } from "./fold-store";
@@ -153,6 +153,9 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 	 * seconds long in production to give a slow, real relaunch's native restore time to arrive.
 	 * Set before calling `onload()`; left `undefined` (the default) in production. */
 	guardDelaysMs?: readonly number[];
+	/** Test-only: the matcher options of both restore passes, so a test can hold a pass at a
+	 * yield. Set before calling `onload()`; left `undefined` in production. */
+	matcherOptions?: Parameters<typeof createEditorWatcher>[0]["matcherOptions"];
 	/** PR-4: records the user's folds inside embeds. Created in `onload()`, disposed in `onunload()`. */
 	private embedRecorder: EmbedFoldRecorder | null = null;
 	/** PR-5: puts the recorded folds back as each embed renders. Created in `onload()`, disposed in `onunload()`. */
@@ -226,6 +229,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 				noteTrack,
 				onSettledNonUserChange: (path, text) => this.events.trigger(SETTLED_NON_USER_CHANGE_EVENT, path, text),
 				disposed: this.editorWatcherDisposed,
+				matcherOptions: this.matcherOptions,
 				diagnosticLog: diagnosticSink,
 				loadGuard: {
 					gate: this.passGate,
@@ -378,6 +382,9 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 					restoreOnOpenWhenLoaded(cm, file.path, {
 						store: this.store,
 						noteTrack,
+						disposed: this.editorWatcherDisposed,
+						matcherOptions: this.matcherOptions,
+						getActivePath: (view) => view.state.field(editorInfoField, false)?.file?.path ?? file.path,
 						registry: this.loadWaits,
 						makeIo: (view) => createLoadWaitIo({ app: this.app, view }),
 						// T8: resolved fresh on every scheduleNativeRestoreGuard check, not

@@ -108,13 +108,26 @@ export function followBlock(
 
 /** `changes` without the replacements that put back exactly what they took out (a deletion that
  * was undone), so those lines count as never deleted. */
-function withoutRestored(changes: ChangeSet, base: Text): ChangeSet {
+export function withoutRestored(changes: ChangeSet, base: Text): ChangeSet {
 	const specs: { from: number; to: number; insert: Text }[] = [];
 	changes.iterChanges((from, to, _fromB, _toB, insert) => {
 		if (insert.length === to - from && insert.eq(base.slice(from, to))) return;
 		specs.push({ from, to, insert });
 	});
 	return ChangeSet.of(specs, base.length);
+}
+
+/** One replacement that turns `from` into `to`: everything between what they share at the
+ * start and at the end. For a change no transaction described. */
+export function diffChange(from: Text, to: Text): ChangeSet {
+	const a = from.toString();
+	const b = to.toString();
+	const shorter = Math.min(a.length, b.length);
+	let head = 0;
+	while (head < shorter && a[head] === b[head]) head++;
+	let tail = 0;
+	while (tail < shorter - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+	return ChangeSet.of({ from: head, to: a.length - tail, insert: to.slice(head, b.length - tail) }, a.length);
 }
 
 /**
@@ -264,6 +277,14 @@ export class NoteTrack {
 			console.error("persistent-folded-state: refreshing fold keys failed", err);
 			return null;
 		}
+	}
+
+	/** A restore pass has just written `path`'s record, with keys right for `doc`: the typed
+	 * edits up to `doc` must not be applied to them again. */
+	rekeyed(path: string, doc: Text): void {
+		const note = this.notes.get(path);
+		if (!note) return;
+		note.edits = note.current && !note.current.eq(doc) ? { base: doc, changes: diffChange(doc, note.current) } : null;
 	}
 
 	refreshAll(): void {

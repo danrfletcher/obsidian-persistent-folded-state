@@ -41,12 +41,10 @@
  * restore"): `generation` counts every non-user change this view has seen; a restore run
  * captures it at the moment its settle fires and compares it again right before dispatching
  * (`isSuperseded`), so it only ever gives up when a *newer* non-user change has genuinely
- * superseded it (E9), not merely because the user typed in between. `changesSinceSnapshot`
- * accumulates every change (of any kind — user or not) the view sees from the moment a
- * non-user change starts a fresh snapshot onward, reset exactly then and composed into on every
- * later transaction, so `restoreSettledChange` can map its candidates forward onto whatever the
- * live document has become by the time matching finishes (src/fold-restorer.ts's own file
- * comment has the detail).
+ * superseded it (E9), not merely because the user typed in between. What the user types, folds
+ * and unfolds meanwhile is logged per pane for the pass to apply when it ends
+ * (src/fold-restorer.ts's file comment). `changesSinceSnapshot`, every change since the last
+ * non-user one, only serves a pass whose pane has no such log.
  *
  * R2 (G13 waiting folds going stale): `pendingDeferred` holds places in this pane's editor
  * (`DeferredFoldTarget`), never line numbers or keys, moved through every update's own changes
@@ -132,6 +130,12 @@ import {
 	liveAnchorKeySet,
 	mapDeferredTargets,
 	showStoredFolds,
+	keepPassLog,
+	dropPassLog,
+	logActions,
+	logOutsideChange,
+	logStateReplaced,
+	logTyped,
 	type DeferredFoldTarget,
 } from "./fold-restorer";
 import { buildBaseline } from "./baseline";
@@ -275,6 +279,9 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 			// a wait this pane already has (left by the instance this one replaced) is looked at
 			// again now instead of at its next slow recheck.
 			deps.loadGuard?.gate.recheck(view);
+
+			// Text that replaced a running pass's text is an outside change: it gets its own pass.
+			if (logStateReplaced(view, opened, deps.store) && opened) this.debouncer.trigger({ path: opened, text: view.state.doc.toString() });
 
 			// E5/G15: a brand-new pane for a Markdown file the store has never seen — adopt
 			// Obsidian's current fold state as the baseline before any transaction runs. See the
@@ -470,6 +477,8 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 				restoreSettledChange(view, path, text, {
 					store: deps.store,
 					matcherOptions: deps.matcherOptions,
+					noteTrack,
+					disposed: deps.disposed,
 					window: deps.window ?? window,
 					getActivePath: activeMarkdownPath,
 					isSuperseded: () => this.generation !== startGeneration,
@@ -572,6 +581,7 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 				// A change that brings the new note's text means the pane does not hold it yet.
 				this.moveTo(path, classifyTransaction(first) === "non-user" ? null : update.startState.doc);
 			}
+			keepPassLog(update.view, path);
 			if (!path) return;
 
 			for (const tr of update.transactions) {
@@ -583,6 +593,11 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 					const copy = cls === "non-user" && this.isCopy(tr);
 					const read = hasUserFolds(tr) ? noteTrack.refresh(path) : null;
 					recordFoldEffects(deps.store, path, tr, deps.diagnosticLog, read);
+					// What a running (or coming) restore pass has to know about.
+					if (cls === "non-user" && !copy && !tr.newDoc.eq(tr.startState.doc)) {
+						logOutsideChange(update.view, path, deps.store, tr.changes, tr.startState.doc, tr.newDoc);
+					} else logTyped(update.view, tr);
+					logActions(update.view, tr, path, deps.store);
 					if (copy) this.copies.trigger(path);
 					if (cls === "non-user" && !copy) {
 						this.copies.cancel(); // the pass this change starts shows the folds
@@ -621,6 +636,8 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 		}
 
 		destroy(): void {
+			// A settle still pending is cancelled below, so its pass never comes (a wait's would).
+			if (this.note && this.debouncer.pending && !deps.loadGuard?.gate.isHolding(this.view)) dropPassLog(this.view, this.note.path);
 			this.leaveNote(); // the pane closing, or `setState` moving it to another note
 			this.destroyed = true;
 			this.debouncer.cancel();

@@ -17,33 +17,20 @@
  * `window.setTimeout(resolve, 0)`, so a large note's matching run yields back to the browser as
  * its work adds up instead of running in one uninterrupted synchronous burst.
  *
- * E3/E11 ("a user fold or unfold during the window wins"): the anchors matched against are a
- * snapshot — `store.get(path)` read once, synchronously, before the (possibly slow, chunked)
- * match ever starts — but what's actually dispatched is checked against a *fresh* read of the
- * store, taken right before dispatch. An anchor the user has since unfolded (removed from the
- * map) is dropped from the plan rather than re-folded; see `src/restore-plan.ts`'s own
- * `liveAnchorKeys` for where that's enforced. Every dispatched effect carries
- * `OWN_FOLD_ANNOTATION` (src/fold-recorder.ts), so it is never mistaken for a fresh user fold
- * and fed back into the map (no feedback loop).
+ * Two stages, shared with the open pass (src/open-restore.ts). A pass matches the text it
+ * started with (`matchStored`), which can take seconds, and then ends through `finishPass`: each
+ * matched block is moved through the edits typed since the pass began, the user's own folds and
+ * unfolds made meanwhile are applied in order, and folds, dormant list and hash are written in one
+ * `store.set`, all describing the pane's text at that moment. What happens meanwhile is kept per
+ * pane in a `PassLog`, fed by src/editor-watcher.ts. The user's actions are held by position,
+ * not by key, because a stored key may still be the old one. Every dispatched effect carries
+ * `OWN_FOLD_ANNOTATION` (src/fold-recorder.ts), so it is never mistaken for a user fold.
  *
- * R1: a user keystroke during the 150ms settle window or the (possibly slow, chunked) match no
- * longer drops the whole restore. The only thing that genuinely invalidates a run is a *newer*
- * non-user change superseding it (E9's "the last settled text wins") — `deps.isSuperseded()`,
- * driven by a generation counter in src/editor-watcher.ts that only advances on another
- * non-user change, answers exactly that question. A live doc that has merely diverged from the
- * snapshot `text` because the user typed is not superseded: every matched candidate's line
- * range is instead mapped forward through `deps.getChangesSinceSnapshot()` (every document
- * change the view has seen since `text` was captured, composed by the same caller) onto the
- * *current* document before `planRestore` ever sees it, so G13's cursor check, the idempotent
- * "already folded" check and the actual dispatch all operate on live, not stale, line numbers.
- * When nothing has changed since the snapshot this mapping is the identity (same line numbers
- * in, same line numbers out), so the common/fast path is unaffected.
- *
- * Dropped, not thrown: a view destroyed, a pane switched to a different file, or a *newer*
- * non-user settle having already started for the same view (E9) all end the same way, with
- * `restoreSettledChange` resolving to an empty deferred list and dispatching nothing — those are
- * the only cases left that make a run itself obsolete, as opposed to merely needing its
- * candidates re-anchored (R1, above).
+ * A pass is out of date when its pane is gone or shows another note (even if that note comes
+ * back), a newer outside change has landed, the record was forgotten, deleted or moved, or the
+ * plugin unloaded (`stopReason`). It then stops at its next yield, folds nothing and writes
+ * nothing. After an outside change the user's actions carry over to the pass that replaces it;
+ * an unfold is lost if that change rewrites the same line.
  *
  * PR-6 adds two more branches to this same pass, both driven off the one `store.get(path)` read
  * at the top:
@@ -59,35 +46,26 @@
  *    Sharing one call's `consumed` tracking means a dormant anchor can only ever win a
  *    candidate the active pass didn't already take (never-break rule 4, enforced the same way
  *    it already is between two active anchors). A dormant anchor that matches folds through the
- *    same `planRestore`/`dispatchFoldTargets` path as an active one (a second `planRestore`
- *    call, with `liveAnchorKeys: null` since dormant membership was already decided by the
- *    shared match above, not by `src/restore-plan.ts`'s own E3 check) and is promoted back into
- *    `folds` — whether `planRestore` actually dispatched it this round (folded it now, or
- *    deferred it for G13) or it was already folded live for some other reason (T13: real
- *    Obsidian's own native per-session fold memory can re-apply a line range as a side effect of
- *    reloading an externally-changed file, before this pass ever runs; `alreadyFolded` can't
- *    tell that apart from the user folding the exact same block, but it doesn't need to — the
- *    true G6 "one fold only" duplicate, an active anchor and a dormant anchor both confidently
- *    targeting the same candidate, is already resolved earlier in this function by the shared
- *    `matchAnchors` call's own candidate-claiming plus `dropDormantClaimedByActive`, so nothing
- *    that reaches this matched list can actually be that duplicate). A previously-active anchor the matcher now reports "no match" for is demoted
- *    into `dormant` via `addDormant` instead of just being dropped. Both bookkeeping steps are
- *    applied as a delta against a *fresh* read of the store (R4-style, not the stale
- *    top-of-function snapshot), so a fold or unfold the user made during the match is never
- *    clobbered (E3).
+ *    same `planRestore`/`dispatchFolds` path as an active one (`finishPass`) and, when its block
+ *    can fold, is promoted back into `folds`. A previously-active anchor the matcher now reports "no match" for is demoted
+ *    into `dormant` via `addDormant` instead of just being dropped. A dormant anchor that
+ *    matched a block too short to fold stays dormant with its original `dormantSince`.
  */
-import { foldEffect } from "@codemirror/language";
-import { Text, type ChangeDesc, type ChangeSet } from "@codemirror/state";
+import { foldEffect, unfoldEffect } from "@codemirror/language";
+import { ChangeSet, Text, type ChangeDesc, type Transaction } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { anchorKey, buildAnchors, parseAnchor, type Anchor, type AnchoredBlock, type LineRange } from "./anchors";
 import { liveFoldedLineRanges } from "./live-folds";
-import { blockStartingIn, contentsOf, someSurvives } from "./note-track";
+import { blockStartingIn, contentsOf, diffChange, followBlock, refreshKeys, someSurvives, withoutRestored, type NoteTrack } from "./note-track";
+import { reconcileNativeRestore } from "./vault-lifecycle";
+import { foldDescriber } from "./describe-fold";
 import { matchAnchors, type MatcherOptions, type MatchResult } from "./matcher";
 import { planRestore } from "./restore-plan";
-import { OWN_FOLD_ANNOTATION } from "./fold-recorder";
+import { hasUserFolds, OWN_FOLD_ANNOTATION } from "./fold-recorder";
 import { hashText, type FoldStore } from "./fold-store";
 import {
 	addDormant,
+	type DormantMatch,
 	dropDormantClaimedByActive,
 	freshDormantAnchors,
 	splitDormantResults,
@@ -103,7 +81,7 @@ import {
 	type DiagnosticSink,
 } from "./diagnostic-log";
 import { checkPass, type LoadWaitIo, type PassGate } from "./load-wait";
-import type { StoredAnchor } from "./types";
+import type { FileFoldRecord, StoredAnchor } from "./types";
 
 /** G13's waiting folds, kept across updates by src/editor-watcher.ts. A waiting fold is held by
  * its place in that pane's editor, never by a key: the span of the block's first line
@@ -132,17 +110,18 @@ export interface RestoreRunDeps {
 	 * one at all — used to detect "pane switched to another file" between the settle firing and
 	 * the match finishing. */
 	getActivePath: (view: EditorView) => string | null;
+	/** The open notes' typed edits; told when the pass rewrites the keys. */
+	noteTrack?: NoteTrack;
+	/** Set once the plugin has unloaded: the pass then stops. */
+	disposed?: { current: boolean };
 	/** R1: true once a *newer* non-user change has already started a fresher run for this same
 	 * view (E9 — "the last settled text wins"), at which point this run must drop everything
 	 * rather than map its now-doubly-stale candidates forward. Defaults to `() => false` when
 	 * omitted (a direct unit-test caller that only ever calls this once per view has no newer
 	 * run to be superseded by). */
 	isSuperseded?: () => boolean;
-	/** R1: every document change the view has seen since `text` (the settled snapshot this run
-	 * was given) was captured, composed into one `ChangeSet` by the caller (src/editor-watcher.ts
-	 * tracks this per view, reset exactly when a new non-user change starts a new snapshot).
-	 * Omitted entirely by a direct unit-test caller that never lets its view diverge from `text`
-	 * — candidates are then used exactly as `buildAnchors(text)` produced them. */
+	/** Changes already made between `text` and the pane's document when the pass starts. Only
+	 * used when the two differ and the pane has no `PassLog` of its own. */
 	getChangesSinceSnapshot?: () => ChangeSet;
 	/** PR-6 (G6): clock used for `dormantSince`/age checks. Defaults to `Date.now`; overridable
 	 * so a test can drive dormancy and expiry with a fake clock instead of real wall time. */
@@ -180,7 +159,7 @@ function currentFoldedLineRanges(view: EditorView): LineRange[] {
 	return liveFoldedLineRanges(view.state);
 }
 
-function cursorLineOf(view: EditorView): number | null {
+export function cursorLineOf(view: EditorView): number | null {
 	const pos = view.state.selection.main.head;
 	if (pos < 0 || pos > view.state.doc.length) return null;
 	return view.state.doc.lineAt(pos).number;
@@ -270,13 +249,16 @@ function foldEffectFor(view: EditorView, range: LineRange): ReturnType<typeof fo
 	return foldEffect.of({ from, to });
 }
 
-function dispatchFoldTargets(view: EditorView, targets: readonly { range: LineRange }[]): void {
-	if (targets.length === 0) return;
-	// In document order: CM6 adds the folds of one transaction as given, and throws otherwise.
-	const effects = [...targets]
-		.sort((a, b) => a.range.startLine - b.range.startLine)
-		.map((target) => foldEffectFor(view, target.range))
-		.filter((effect): effect is NonNullable<typeof effect> => effect !== null);
+/** The one place this plugin's fold and unfold effects are dispatched: in one transaction tagged
+ * as its own, in document order (by start, then end), because CM6 adds the folds of one
+ * transaction as given and throws otherwise. */
+export function dispatchFolds(view: EditorView, toFold: readonly LineRange[], toUnfold: readonly LineRange[] = []): void {
+	const ordered = (ranges: readonly LineRange[]) =>
+		[...ranges]
+			.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine)
+			.map((range) => foldEffectFor(view, range))
+			.filter((effect): effect is NonNullable<typeof effect> => effect !== null);
+	const effects = [...ordered(toFold), ...ordered(toUnfold).map((effect) => unfoldEffect.of(effect.value))];
 	if (effects.length === 0) return;
 	view.dispatch({ effects, annotations: OWN_FOLD_ANNOTATION.of(true) });
 }
@@ -296,40 +278,479 @@ function blockSpan(doc: Text, range: LineRange): { from: number; to: number } {
 	return { from: doc.line(startLine).from, to: doc.line(endLine).to };
 }
 
-/** R1: maps `range` (a candidate's line range in `snapshotDoc`'s coordinates — the settled text
- * a restore run matched against) forward through `changes` (every edit the view has seen since)
- * onto `liveDoc`, returning the equivalent line range there. The identity when `changes` carries
- * no edits: same offsets map to themselves, `liveDoc.lineAt` of them is the same line numbers
- * `range` already had. `-1`/`1` bias on from/to keeps an insertion exactly at either boundary
- * outside the block (an inserted sibling before it, or one after it, isn't swallowed in) while
- * still letting an edit *inside* the block grow or shrink it normally. */
-function mapLineRangeForward(range: LineRange, snapshotDoc: Text, changes: ChangeDesc, liveDoc: Text): LineRange {
-	const { from, to } = blockSpan(snapshotDoc, range);
-	const mappedFrom = changes.mapPos(from, -1);
-	const mappedTo = Math.max(changes.mapPos(to, 1), mappedFrom);
-	const clampedFrom = Math.min(mappedFrom, liveDoc.length);
-	const clampedTo = Math.min(mappedTo, liveDoc.length);
-	return { startLine: liveDoc.lineAt(clampedFrom).number, endLine: liveDoc.lineAt(clampedTo).number };
-}
-
-/** Rebuilds `candidates`' ranges in `liveDoc`'s coordinate space (R1). `text` is the settled
- * snapshot `candidates` (from `buildAnchors(text)`) was computed against; `changes` is every
- * edit since. Only `.range` changes — `.anchor` (the structural identity) is untouched, since
- * nothing about *what* a block is was invalidated by a user edit elsewhere in the document. */
-function mapCandidatesForward(candidates: AnchoredBlock[], text: string, changes: ChangeDesc, liveDoc: Text): AnchoredBlock[] {
-	const snapshotDoc = Text.of(text.length === 0 ? [""] : text.split("\n"));
-	return candidates.map((candidate) => ({
-		anchor: candidate.anchor,
-		range: mapLineRangeForward(candidate.range, snapshotDoc, changes, liveDoc),
-	}));
-}
-
 /** The waiting fold for the block at `range`, in live-doc line numbers. */
 function toDeferredFoldTarget(view: EditorView, range: LineRange): DeferredFoldTarget {
 	const doc = view.state.doc;
 	const { from, to } = blockSpan(doc, range);
 	const lines = { startLine: doc.lineAt(from).number, endLine: doc.lineAt(to).number };
 	return { from, lineTo: doc.lineAt(from).to, to, contents: contentsOf(doc, lines) };
+}
+
+/** A fold or unfold of the user's, as the block it was made on. */
+export interface PassAction {
+	folded: boolean;
+	block: AnchoredBlock;
+}
+
+/** What happened in a pane, in order: typing, or the user's folds and unfolds on `doc`. */
+export type PassStep = { changes: ChangeSet } | { doc: Text; ops: readonly PassAction[] };
+
+/** What one pane has seen since the text a restore pass matches against. */
+export interface PassLog {
+	path: string;
+	/** `store.removals(path)` when the log began. */
+	epoch: number;
+	/** The text the steps start from, and the text they end at. */
+	base: Text;
+	end: Text;
+	/** The pane's document as last looked at, to notice a change nobody reported. */
+	seen: Text;
+	steps: PassStep[];
+	run: PassRun | null;
+}
+
+export interface PassRun {
+	log: PassLog;
+	store: FoldStore;
+	/** A newer outside change, or another note, has taken the pane. */
+	dead: boolean;
+}
+
+/** One per pane, from an outside change (or a pass's start) until a pass finishes, or ends with
+ * no other pass coming for the pane. A log kept longer would replay old actions over newer ones. */
+const passLogs = new WeakMap<EditorView, PassLog>();
+
+/** The passes now matching, so that what the user folds in one pane reaches the pass of another
+ * pane on the same note. A pass takes itself out when it ends (`releasePass`). */
+const runningPasses = new Set<PassRun>();
+
+function textOf(text: string): Text {
+	return Text.of(text.split(/\r\n?|\n/));
+}
+
+function newLog(path: string, epoch: number, doc: Text, seen: Text = doc): PassLog {
+	return { path, epoch, base: doc, end: doc, seen, steps: [], run: null };
+}
+
+function addChange(log: PassLog, changes: ChangeSet, doc: Text): void {
+	const last = log.steps[log.steps.length - 1];
+	if (last && "changes" in last) log.steps[log.steps.length - 1] = { changes: last.changes.compose(changes) };
+	else log.steps.push({ changes });
+	log.end = doc;
+}
+
+/** Makes the log's steps end at `doc`, the text a transaction starts or ends on. */
+function catchUp(log: PassLog, doc: Text): void {
+	if (!log.end.eq(doc)) addChange(log, diffChange(log.end, doc), doc);
+}
+
+/** Restarts the log at `doc` (reached from its end by `changes`), keeping the user's actions on
+ * the blocks that are still there. */
+function rebase(log: PassLog, changes: ChangeSet, doc: Text): void {
+	let later = changes;
+	let blocks: AnchoredBlock[] | null = null;
+	const kept: PassAction[] = [];
+	for (let i = log.steps.length - 1; i >= 0; i--) {
+		const step = log.steps[i];
+		if ("changes" in step) {
+			later = step.changes.compose(later);
+			continue;
+		}
+		blocks ??= buildAnchors(doc.toString());
+		const moved: PassAction[] = [];
+		for (const op of step.ops) {
+			const block = followBlock(op.block, step.doc, later, doc, blocks);
+			if (block) moved.push({ folded: op.folded, block });
+		}
+		kept.unshift(...moved);
+	}
+	log.base = log.end = log.seen = doc;
+	log.steps = kept.length > 0 ? [{ doc, ops: kept }] : [];
+}
+
+/** The pane gets no pass for what its log of `path` holds: the log is dropped. A running pass
+ * keeps its own. */
+export function dropPassLog(view: EditorView, path: string): void {
+	const log = passLogs.get(view);
+	if (log && log.path === path && !log.run) passLogs.delete(view);
+}
+
+/** The pane shows `path` (or no note): a log of another note is dropped and its pass is dead. */
+export function keepPassLog(view: EditorView, path: string | null): void {
+	const log = passLogs.get(view);
+	if (!log || log.path === path) return;
+	if (log.run) log.run.dead = true;
+	passLogs.delete(view);
+}
+
+/** A change the user typed, or a copy of what he typed in another pane. */
+export function logTyped(view: EditorView, tr: Transaction): void {
+	const log = passLogs.get(view);
+	if (!log || !tr.docChanged) return;
+	catchUp(log, tr.startState.doc);
+	addChange(log, tr.changes, tr.newDoc);
+	log.seen = tr.newDoc;
+}
+
+/** The user's folds and unfolds in `tr`, a transaction of the pane `view` on `path`. */
+export function logActions(view: EditorView, tr: Transaction, path: string, store: FoldStore): void {
+	const logs = new Set<PassLog>();
+	const own = passLogs.get(view);
+	if (own) logs.add(own);
+	for (const run of runningPasses) if (run.store === store && run.log.path === path) logs.add(run.log);
+	if (logs.size === 0 || !hasUserFolds(tr)) return;
+	const doc = tr.state.doc;
+	const blocks = buildAnchors(doc.toString());
+	const byLine = new Map(blocks.map((block) => [block.range.startLine, block]));
+	const describe = foldDescriber(tr.state, blocks);
+	const ops: PassAction[] = [];
+	for (const effect of tr.effects) {
+		if (!effect.is(foldEffect) && !effect.is(unfoldEffect)) continue;
+		const line = doc.lineAt(effect.value.from).number;
+		const block = byLine.get(line) ?? { anchor: describe(effect.value), range: { startLine: line, endLine: line } };
+		ops.push({ folded: effect.is(foldEffect), block });
+	}
+	for (const log of logs) {
+		catchUp(log, doc);
+		log.seen = doc;
+		log.steps.push({ doc, ops });
+	}
+}
+
+/** An outside change: the running pass is dead, and the log restarts at the new text. A pane with
+ * no log gets one, so actions made before the next pass starts are kept too. */
+export function logOutsideChange(view: EditorView, path: string, store: FoldStore, changes: ChangeSet, before: Text, after: Text): void {
+	const epoch = store.removals(path);
+	const log = passLogs.get(view);
+	if (log?.run) {
+		log.run.dead = true;
+		log.run = null;
+	}
+	if (!log || log.path !== path || log.epoch !== epoch) {
+		passLogs.set(view, newLog(path, epoch, after));
+		return;
+	}
+	catchUp(log, before);
+	rebase(log, changes, after);
+}
+
+/** A new watcher instance on a pane (`EditorView.setState`). True when that replaced the text
+ * under a running pass, which is then dead, as after any outside change. */
+export function logStateReplaced(view: EditorView, path: string | null, store: FoldStore): boolean {
+	keepPassLog(view, path);
+	const log = passLogs.get(view);
+	if (!log || path === null || log.end.eq(view.state.doc)) return false;
+	const running = log.run !== null;
+	logOutsideChange(view, path, store, diffChange(log.end, view.state.doc), log.end, view.state.doc);
+	return running;
+}
+
+/** Starts a pass over `text`, taking over what the pane's log already holds. `since` is what has
+ * changed from `text` to the pane's document, for a pane with no log. */
+export function startPass(view: EditorView, path: string, text: string, store: FoldStore, since?: ChangeSet): PassRun {
+	const snapshot = textOf(text);
+	const doc = view.state.doc;
+	const epoch = store.removals(path);
+	let log = passLogs.get(view);
+	const usable = log !== undefined && log.path === path && log.epoch === epoch && log.end.eq(doc);
+	if (log && usable && !log.base.eq(snapshot) && snapshot.eq(log.end)) rebase(log, ChangeSet.empty(log.end.length), log.end);
+	if (!log || !usable || !log.base.eq(snapshot)) {
+		log = newLog(path, epoch, snapshot, doc);
+		if (since && !since.empty && !doc.eq(snapshot) && since.length === snapshot.length) addChange(log, since, since.apply(snapshot));
+		passLogs.set(view, log);
+	}
+	const run: PassRun = { log, store, dead: false };
+	log.run = run;
+	runningPasses.add(run);
+	return run;
+}
+
+/** A pass that stopped. Its pane's log stays only when a newer outside change has a pass coming
+ * to replace it. */
+export function stopPass(view: EditorView, run: PassRun, reason: StopReason): void {
+	if (reason !== "superseded") return endPass(view, run);
+	runningPasses.delete(run);
+	if (run.log.run === run) run.log.run = null;
+}
+
+function endPass(view: EditorView, run: PassRun): void {
+	runningPasses.delete(run);
+	if (run.log.run === run && passLogs.get(view) === run.log) passLogs.delete(view);
+}
+
+export interface StopChecks {
+	store: FoldStore;
+	disposed?: { current: boolean };
+	getActivePath?: (view: EditorView) => string | null;
+	isSuperseded?: () => boolean;
+}
+
+export type StopReason = "gone" | "forgotten" | "superseded";
+
+/** Why `run` is out of date, or `null` when it is not. */
+export function stopReason(view: EditorView, run: PassRun, checks: StopChecks): StopReason | null {
+	const { path, epoch } = run.log;
+	if (checks.disposed?.current || !view.dom.isConnected) return "gone";
+	if (checks.getActivePath && checks.getActivePath(view) !== path) return "gone";
+	if (checks.store.removals(path) !== epoch) return "forgotten";
+	return run.dead || checks.isSuperseded?.() ? "superseded" : null;
+}
+
+export class PassStopped extends Error {
+	constructor(readonly reason: StopReason) {
+		super("persistent-folded-state: restore pass out of date");
+	}
+}
+
+export function checkPassCurrent(view: EditorView, run: PassRun, checks: StopChecks): void {
+	const reason = stopReason(view, run, checks);
+	if (reason !== null) throw new PassStopped(reason);
+}
+
+/** `options` with a real yield by default, and every yield followed by `checkStopped`, which
+ * throws to end the match. */
+function stoppable(options: MatcherOptions | undefined, win: Window, checkStopped: () => void): MatcherOptions {
+	const pause = options?.yieldForWork ?? defaultYieldToHost(win);
+	const counted = options?.yieldToHost;
+	return {
+		...options,
+		yieldForWork: async (units) => {
+			await pause(units);
+			checkStopped();
+		},
+		yieldToHost:
+			counted &&
+			(async () => {
+				await counted();
+				checkStopped();
+			}),
+	};
+}
+
+/** The first stage's result, for `finishPass`. Every block index is into `candidates`, the
+ * blocks of the text the pass started with. */
+export interface MatchedPass {
+	/** The record as the pass started. */
+	snapshot: FileFoldRecord;
+	stored: Anchor[];
+	matches: MatchResult[];
+	candidates: AnchoredBlock[];
+	dormantMatched: DormantMatch[];
+	stillDormant: StoredAnchor[];
+	now: number;
+}
+
+/**
+ * The first stage of both passes: matches `snapshot`'s active and still-fresh dormant anchors
+ * against the blocks of `text`. Throws `PassStopped` from a yield once `checkStopped` does.
+ */
+export async function matchStored(
+	snapshot: FileFoldRecord,
+	text: string,
+	options: MatcherOptions | undefined,
+	win: Window,
+	now: number,
+	checkStopped: () => void,
+): Promise<MatchedPass> {
+	const stored: Anchor[] = [];
+	for (const raw of snapshot.folds) {
+		const anchor = parseAnchor(raw);
+		if (anchor) stored.push(anchor);
+	}
+
+	const candidates = buildAnchors(text);
+	const candidateAnchors = candidates.map((c) => c.anchor);
+	const matcherOptions = stoppable(options, win, checkStopped);
+
+	// G6/R1: the same reload that re-matches the active folds also retries whatever's dormant
+	// for this file — against the very same candidates, and in the very same `matchAnchors`
+	// call as the active anchors, so a dormant retry can never be handed a candidate the active
+	// pass already claimed this round (never-break rule 4).
+	const dormantSurvivors = freshDormantAnchors(snapshot.dormant, now);
+	const combinedStored = [...stored, ...dormantSurvivors.map((s) => s.anchor)];
+	const combined: MatchResult[] = combinedStored.length > 0 ? await matchAnchors(combinedStored, candidateAnchors, matcherOptions) : [];
+	const matches = combined.slice(0, stored.length);
+	const dormantResults = combined.slice(stored.length);
+
+	// T3/R6 (G6): a dormant anchor the shared match reported "no match" for may have lost its
+	// only confident candidate to an active anchor (the user has meanwhile folded that block: the
+	// dormant entry is dropped). Each loser is matched again alone to tell.
+	const activeTargets = new Set<number>();
+	for (const m of matches) if (m.tier !== "none") activeTargets.add(m.target);
+	const losers = survivorsStillDormant(dormantSurvivors, dormantResults);
+	let stillDormant = losers.map((s) => s.raw);
+	if (losers.length > 0 && activeTargets.size > 0) {
+		const solo = await matchAnchors(losers.map((s) => s.anchor), candidateAnchors, matcherOptions);
+		stillDormant = dropDormantClaimedByActive(losers, solo, activeTargets).kept;
+	}
+	checkStopped();
+
+	const dormantMatched = splitDormantResults(dormantSurvivors, dormantResults).matched;
+	return { snapshot, stored, matches, candidates, dormantMatched, stillDormant, now };
+}
+
+/** The record the pass would write had nothing happened while it matched. */
+function matchedRecord(pass: MatchedPass): FileFoldRecord {
+	const { snapshot, stored, matches, candidates } = pass;
+	// T1: matched folds are stored under their block's current anchor (see refreshMatchedFolds).
+	const folds = refreshMatchedFolds(snapshot.folds, stored, matches, candidates);
+	const missed: Anchor[] = [];
+	for (let i = 0; i < stored.length; i++) {
+		if (matches[i]?.tier !== "none") continue;
+		const key = anchorKey(stored[i]);
+		if (folds.delete(key)) missed.push(stored[i]);
+	}
+	let dormant = addDormant(pass.stillDormant, missed, pass.now);
+	// A dormant match on a block that can fold is active again.
+	for (const match of pass.dormantMatched) {
+		const block = candidates[match.candidateIndex];
+		if (block && block.range.endLine > block.range.startLine) folds.set(anchorKey(block.anchor), block.anchor as unknown as StoredAnchor);
+		else dormant = [...dormant, match.anchor as unknown as StoredAnchor];
+	}
+	return { contentHash: snapshot.contentHash, folds: Array.from(folds.values()), dormant };
+}
+
+/** `record` after the user's folds and unfolds: each fold stores its block's anchor and takes it
+ * out of `dormant`; each unfold takes it out of `folds`. */
+function applyActions(record: FileFoldRecord, ops: readonly PassAction[]): FileFoldRecord {
+	const keyOf = (raw: StoredAnchor): string | null => {
+		const anchor = parseAnchor(raw);
+		return anchor ? anchorKey(anchor) : null;
+	};
+	const folds = new Map<string, StoredAnchor>();
+	for (const raw of record.folds) folds.set(keyOf(raw) ?? "", raw);
+	let dormant = record.dormant;
+	for (const op of ops) {
+		const key = anchorKey(op.block.anchor);
+		if (op.folded) {
+			folds.set(key, op.block.anchor as unknown as StoredAnchor);
+			dormant = dormant.filter((raw) => keyOf(raw) !== key);
+		} else folds.delete(key);
+	}
+	return { contentHash: record.contentHash, folds: Array.from(folds.values()), dormant };
+}
+
+/**
+ * The record to store at the end of a pass. `record` describes `base`, the text the pass matched;
+ * `steps` is what happened since, ending at `current`. The result is what ending the pass first and
+ * then doing those steps would have stored: typing moves the keys (`refreshKeys`), folds and
+ * unfolds apply in order, so the user's last action wins.
+ */
+export function finishEntries(
+	record: FileFoldRecord,
+	base: Text,
+	steps: readonly PassStep[],
+	current: Text,
+	currentBlocks: readonly AnchoredBlock[] = buildAnchors(current.toString()),
+): FileFoldRecord {
+	let result = record;
+	let doc = base;
+	let pending = ChangeSet.empty(base.length);
+	for (const step of steps) {
+		if ("changes" in step) {
+			pending = pending.compose(step.changes);
+			continue;
+		}
+		result = applyActions(refreshKeys(result, doc, pending, step.doc), step.ops);
+		doc = step.doc;
+		pending = ChangeSet.empty(doc.length);
+	}
+	result = refreshKeys(result, doc, pending, current, currentBlocks);
+	return { contentHash: hashText(current.toString()), folds: result.folds, dormant: result.dormant };
+}
+
+export interface FinishedPass {
+	/** The pane's text now, and its blocks. */
+	doc: Text;
+	blocks: readonly AnchoredBlock[];
+	/** What the pass folded, and what it left for the cursor to leave (G13). */
+	toFold: LineRange[];
+	deferred: LineRange[];
+	/** Every range a matched or stored fold has a claim on. */
+	protectedRanges: LineRange[];
+}
+
+function isEmptyRecord(record: FileFoldRecord | undefined): boolean {
+	return !record || (record.folds.length === 0 && record.dormant.length === 0);
+}
+
+/**
+ * The second stage of both passes (see the file comment). Dispatches the folds and writes the
+ * record once. `unfoldUnmatched` (the open pass, E4) also unfolds every fold on screen that
+ * neither a match nor a stored fold claims. The caller has checked the pass is still current.
+ */
+export function finishPass(
+	view: EditorView,
+	run: PassRun,
+	pass: MatchedPass,
+	store: FoldStore,
+	noteTrack: NoteTrack | undefined,
+	unfoldUnmatched: boolean,
+): FinishedPass {
+	const { log } = run;
+	const doc = view.state.doc;
+	if (!doc.eq(log.seen) && log.seen.eq(log.end)) catchUp(log, doc); // a change nobody reported
+	const { base, end } = log;
+	const unchanged = base.eq(end);
+	const blocks = unchanged ? pass.candidates : buildAnchors(end.toString());
+	const record = finishEntries(matchedRecord(pass), base, log.steps, end, blocks);
+
+	// A record emptied while the pass matched, with nothing the user did to explain it, was
+	// cleared from outside this pass: it is not filled again.
+	const cleared = isEmptyRecord(store.get(log.path)) && !isEmptyRecord(pass.snapshot);
+	if (cleared && !log.steps.some((step) => "ops" in step)) throw new PassStopped("forgotten");
+
+	let typed = ChangeSet.empty(base.length);
+	for (const step of log.steps) if ("changes" in step) typed = typed.compose(step.changes);
+	typed = withoutRestored(typed, base);
+	const indexOf = new Map(blocks.map((block, i) => [block, i]));
+	const moved = new Set<number>();
+	const targets = [
+		...pass.matches.map((match) => (match.tier === "none" ? undefined : match.target)),
+		...pass.dormantMatched.map((match) => match.candidateIndex),
+	];
+	for (const target of targets) {
+		const block = target === undefined ? undefined : pass.candidates[target];
+		if (!block) continue;
+		const now = unchanged ? block : followBlock(block, base, typed, end, blocks);
+		if (now) moved.add(indexOf.get(now)!);
+	}
+
+	const keys = new Set<string>();
+	for (const raw of record.folds) {
+		const anchor = parseAnchor(raw);
+		if (anchor) keys.add(anchorKey(anchor));
+	}
+	const found = Array.from(moved);
+	const live = currentFoldedLineRanges(view);
+	const plan = planRestore({
+		stored: found.map((i) => blocks[i].anchor),
+		matches: found.map((i): MatchResult => ({ tier: "exact", target: i })),
+		candidates: [...blocks],
+		alreadyFolded: live,
+		cursorLine: cursorLineOf(view),
+		liveAnchorKeys: keys,
+	});
+	const toFold = plan.toFold.map((t) => t.range);
+
+	const stored = blocks.filter((block) => keys.has(anchorKey(block.anchor)));
+	const storedStarts = new Set(stored.map((block) => block.range.startLine));
+	const protectedRanges = [...found.map((i) => blocks[i].range), ...stored.map((block) => block.range)].filter((r) => r.endLine > r.startLine);
+	const toUnfold = unfoldUnmatched
+		? reconcileNativeRestore(live, protectedRanges).toUnfold.filter((r) => !storedStarts.has(r.startLine))
+		: [];
+	dispatchFolds(view, toFold, toUnfold);
+
+	noteTrack?.rekeyed(log.path, end);
+	store.set(log.path, record);
+	endPass(view, run);
+	return { doc: end, blocks, toFold, deferred: plan.deferred.map((t) => t.range), protectedRanges };
+}
+
+/** A settled pass is ending without a match. Unless a newer outside change has its own pass
+ * coming, nothing will read the pane's log. */
+function dropUnlessSuperseded(view: EditorView, path: string, deps: RestoreRunDeps): void {
+	if (!deps.isSuperseded?.()) dropPassLog(view, path);
 }
 
 /**
@@ -351,6 +772,7 @@ async function loadedForSettledPass(view: EditorView, path: string, text: string
 	const io = guard.makeIo(path);
 	const check = await checkPass("settled", path, text, io);
 	if (check.verdict.decision === "proceed") return check.diskLen;
+	const noPass = (): void => dropUnlessSuperseded(view, path, deps);
 
 	const log = (outcome: DiagnosticOutcome, editorLen: number, diskLen: number): void => {
 		const counts = recordCounts(deps.store.get(path));
@@ -358,6 +780,7 @@ async function loadedForSettledPass(view: EditorView, path: string, text: string
 	};
 	if (check.verdict.decision === "read-failed") {
 		log("read-failed", check.editorLen, -1);
+		noPass();
 		return null;
 	}
 	const started = guard.gate.hold("settled", view, path, io, {
@@ -366,13 +789,17 @@ async function loadedForSettledPass(view: EditorView, path: string, text: string
 			const liveText = view.state.doc.toString();
 			if (liveText === "" && diskLen !== 0) {
 				log("refused-empty", 0, diskLen); // the user emptied a pane that never loaded: never match against ""
+				noPass();
 				return;
 			}
 			// A wait that ended through the user's edit says so: the pane's length differs from the disk's.
 			if (userEdited) log("applied", liveText.length, diskLen);
 			guard.rerun(path, liveText, userEdited === true);
 		},
-		ended: ({ state, editorLen, diskLen }) => log(state, editorLen, diskLen),
+		ended: ({ state, editorLen, diskLen }) => {
+			log(state, editorLen, diskLen);
+			noPass();
+		},
 	});
 	if (started) log(check.verdict.outcome ?? "waiting", check.editorLen, check.diskLen);
 	return null;
@@ -401,7 +828,10 @@ export async function restoreSettledChange(
 	// entry under a key nothing on disk answers to any more. The later, narrower check further
 	// down (after the possibly-slow match) still applies for the case where the rename arrives
 	// *during* that match.
-	if (deps.getActivePath(view) !== path) return [];
+	if (deps.getActivePath(view) !== path) {
+		dropUnlessSuperseded(view, path, deps);
+		return [];
+	}
 
 	// Warkworth-46 PR-3 (E1-E5, E18): before anything is read from the store, the pane must show
 	// this note with the text `text` really is. A pane that does not yet (empty, half-loaded, or
@@ -440,162 +870,25 @@ export async function restoreSettledChange(
 				after: recordCounts(deps.store.get(path)),
 			}),
 		);
+		dropUnlessSuperseded(view, path, deps);
 		return [];
 	}
-	if (snapshot.folds.length === 0 && snapshot.dormant.length === 0) return [];
-
-	// The snapshot (E11/E9): taken once, now, before the possibly-slow matching below starts.
-	const storedAnchors: Anchor[] = [];
-	for (const raw of snapshot.folds) {
-		const anchor = parseAnchor(raw);
-		if (anchor) storedAnchors.push(anchor);
+	if (isEmptyRecord(snapshot)) {
+		dropUnlessSuperseded(view, path, deps);
+		return [];
 	}
 
-	const candidates = buildAnchors(text);
-	const candidateAnchors = candidates.map((c) => c.anchor);
-	const win = deps.window ?? window;
-	const matcherOptions: MatcherOptions = { yieldForWork: defaultYieldToHost(win), ...deps.matcherOptions };
-
-	// G6/R1: the same reload that re-matches the active folds also retries whatever's dormant
-	// for this file — against the very same candidates, and in the very same `matchAnchors`
-	// call as the active anchors (not a second, independent call), so a dormant retry can never
-	// be handed a candidate the active pass already claimed this round (never-break rule 4).
-	// Two independent calls — the original bug — each ran their own `consumed` tracking and
-	// could both confidently claim the same block, folding it twice and promoting two anchors
-	// for one block.
-	const now = deps.now?.() ?? Date.now();
-	const dormantSurvivors = freshDormantAnchors(snapshot.dormant, now);
-	const combinedStored = [...storedAnchors, ...dormantSurvivors.map((s) => s.anchor)];
-	const combinedMatches: MatchResult[] =
-		combinedStored.length > 0 ? await matchAnchors(combinedStored, candidateAnchors, matcherOptions) : [];
-	const matches = combinedMatches.slice(0, storedAnchors.length);
-	const dormantMatchResults = combinedMatches.slice(storedAnchors.length);
-	const dormantMatched = splitDormantResults(dormantSurvivors, dormantMatchResults).matched;
-
-	// T3/R6 (G6): a dormant anchor the shared match just reported "no match" for might
-	// genuinely have no matching candidate at all (keep it dormant — the ordinary case), or it
-	// might have lost its only confident candidate to one of the active anchors matched in the
-	// very same round (the user has meanwhile folded that same block: G6's "one fold only, the
-	// dormant entry is dropped"). A plain "none" tier can't tell those apart on its own, so any
-	// loser is re-matched alone (no active anchors competing) against the same candidates; one
-	// that lands on a candidate the active pass already claimed is dropped outright instead of
-	// being carried forward.
-	const activeTargets = new Set<number>();
-	for (const m of matches) if (m.tier !== "none") activeTargets.add(m.target);
-	const losers = survivorsStillDormant(dormantSurvivors, dormantMatchResults);
-	let stillDormant = losers.map((s) => s.raw);
-	if (losers.length > 0 && activeTargets.size > 0) {
-		const soloResults = await matchAnchors(losers.map((s) => s.anchor), candidateAnchors, matcherOptions);
-		stillDormant = dropDormantClaimedByActive(losers, soloResults, activeTargets).kept;
-	}
-	const dormantResult = { matched: dormantMatched, stillDormant };
-
-	if (!view.dom.isConnected) return []; // the pane/view was destroyed while matching ran
-	if (deps.getActivePath(view) !== path) return []; // switched to a different file meanwhile
-	if (deps.isSuperseded?.() ?? false) return []; // a newer non-user settle has already started (E9)
-
-	// R1: the live doc may have diverged from `text` because the user typed during the 150ms
-	// settle window or the match itself — not a newer settle (already ruled out above), so
-	// instead of dropping the whole restore, every candidate's range is mapped forward onto
-	// the live document before planning. When nothing has changed this is the identity.
-	const changes = deps.getChangesSinceSnapshot?.();
-	const liveCandidates = changes ? mapCandidatesForward(candidates, text, changes, view.state.doc) : candidates;
-	const alreadyFolded = currentFoldedLineRanges(view);
-	const cursorLine = cursorLineOf(view);
-
-	const plan = planRestore({
-		stored: storedAnchors,
-		matches,
-		candidates: liveCandidates,
-		alreadyFolded,
-		cursorLine,
-		liveAnchorKeys: liveAnchorKeySet(deps.store, path),
-	});
-
-	// G6: a dormant anchor that matched this retry folds through the same tagged-effect path as
-	// an active match, re-using `planRestore` for its idempotent/G13-cursor handling — but with
-	// `liveAnchorKeys: null`, since "is this dormant match still live" was already decided by
-	// the shared `matchAnchors` call above (dormant membership, and never-break rule 4 against
-	// the active anchors, not by `restore-plan.ts`'s own E3 check).
-	const dormantMatchedAnchors = dormantResult.matched.map((m) => m.anchor);
-	const dormantPlan = planRestore({
-		stored: dormantMatchedAnchors,
-		matches: dormantResult.matched.map((m): MatchResult => ({ tier: "exact", target: m.candidateIndex })),
-		candidates: liveCandidates,
-		alreadyFolded,
-		cursorLine,
-		liveAnchorKeys: null,
-	});
-
-	dispatchFoldTargets(view, [...plan.toFold, ...dormantPlan.toFold]);
-
-	// Folds/dormant bookkeeping (G6) is applied as a *delta*, against a fresh read of the store
-	// taken right now — not the stale top-of-function `snapshot` — so a fold or unfold the user
-	// made while the match above was running is never clobbered (E3), same discipline as the
-	// contentHash-only update this replaces.
-	const latest = deps.store.get(path);
-	if (latest) {
-		// T1: matched folds are stored under their block's current anchor (see refreshMatchedFolds).
-		const activeFolds = refreshMatchedFolds(latest.folds, storedAnchors, matches, candidates);
-
-		let dormantList = dormantResult.stillDormant;
-		const missed: Anchor[] = [];
-		for (let i = 0; i < storedAnchors.length; i++) {
-			if (matches[i]?.tier !== "none") continue;
-			const key = anchorKey(storedAnchors[i]);
-			if (!activeFolds.has(key)) continue; // E3: the user already removed it meanwhile
-			activeFolds.delete(key);
-			missed.push(storedAnchors[i]);
-		}
-		dormantList = addDormant(dormantList, missed, now);
-
-		// R1/G6: a dormant match the plan actually acted on (folding it now, or deferring it
-		// for G13) is promoted to the active list — the "successful retry" the matcher found.
-		// T13: a match the plan left out because its target is already folded live right now
-		// is promoted too, not dropped — `alreadyFolded` is read before this pass's own
-		// dispatch, so "already live" here can mean the plan's own idempotent skip, another
-		// anchor's dispatch in this same pass, or (in real Obsidian) its own native
-		// per-session fold memory re-applying the range as a side effect of reloading,
-		// independent of this plugin entirely. None of those is the true G6 "one fold only"
-		// duplicate (an active anchor and this dormant anchor both confidently wanting the
-		// same candidate) — that case is already resolved earlier in this function, before
-		// `dormantResult.matched` is ever built (the shared `matchAnchors` call's own
-		// candidate-claiming, plus `dropDormantClaimedByActive`'s loser recheck) — so there is
-		// nothing here left to distinguish "the user independently folded this" from "it's
-		// already live for some unrelated reason", and dropping it anyway only threw away the
-		// plugin's own tracking of a fold that is genuinely still there. A match left out for
-		// any other reason (e.g. its matched block collapsed to a single line and is no
-		// longer foldable) stays dormant with its original `dormantSince` instead of being
-		// silently lost.
-		const actedDormantIdx = new Set<number>([...dormantPlan.toFold, ...dormantPlan.deferred].map((t) => t.anchorIndex));
-		for (let i = 0; i < dormantResult.matched.length; i++) {
-			const match = dormantResult.matched[i];
-			// T1: promoted under the matched block's current anchor, as for an active match.
-			const fresh = liveCandidates[match.candidateIndex]?.anchor ?? match.anchor;
-			if (actedDormantIdx.has(i)) {
-				activeFolds.set(anchorKey(fresh), fresh as unknown as StoredAnchor);
-				continue;
-			}
-			const candidate = liveCandidates[match.candidateIndex];
-			const alreadyLive =
-				candidate !== undefined &&
-				alreadyFolded.some((r) => r.startLine === candidate.range.startLine && r.endLine === candidate.range.endLine);
-			if (alreadyLive) {
-				activeFolds.set(anchorKey(fresh), fresh as unknown as StoredAnchor);
-			} else {
-				dormantList = [...dormantList, match.anchor as unknown as StoredAnchor];
-			}
-		}
-
-		const next = {
-			contentHash: hashText(text),
-			folds: Array.from(activeFolds.values()),
-			dormant: dormantList,
-		};
-		deps.store.set(path, next);
+	// A newer outside change already has its own pass coming: leave the pane's log to it.
+	if (deps.disposed?.current || (deps.isSuperseded?.() ?? false) || deps.getActivePath(view) !== path) return [];
+	const run = startPass(view, path, text, deps.store, deps.getChangesSinceSnapshot?.());
+	const checkStopped = (): void => checkPassCurrent(view, run, deps);
+	try {
+		const pass = await matchStored(snapshot, text, deps.matcherOptions, deps.window ?? window, deps.now?.() ?? Date.now(), checkStopped);
+		const finished = finishPass(view, run, pass, deps.store, deps.noteTrack, false);
 		// Warkworth-46 PR-1: one log line, only when this pass changed what is stored. Counts
 		// only: `snapshot` is the record as the pass started, `store.get` is what it is now.
-		if (recordChanged(latest, next)) {
+		const next = deps.store.get(path);
+		if (next && recordChanged(snapshot, next)) {
 			reportDiagnostic(
 				deps.diagnosticLog,
 				diagnosticEntry({
@@ -605,13 +898,16 @@ export async function restoreSettledChange(
 					editorLen: text.length,
 					diskLen,
 					before: recordCounts(snapshot),
-					after: recordCounts(deps.store.get(path)),
+					after: recordCounts(next),
 				}),
 			);
 		}
+		return finished.deferred.map((range) => toDeferredFoldTarget(view, range));
+	} catch (err) {
+		if (!(err instanceof PassStopped)) throw err;
+		stopPass(view, run, err.reason);
+		return [];
 	}
-
-	return [...plan.deferred, ...dormantPlan.deferred].map((target) => toDeferredFoldTarget(view, target.range));
 }
 
 /**
@@ -639,7 +935,7 @@ export function showStoredFolds(view: EditorView, folds: readonly StoredAnchor[]
 		cursorLine: cursorLineOf(view),
 		liveAnchorKeys: null,
 	});
-	dispatchFoldTargets(view, plan.toFold);
+	dispatchFolds(view, plan.toFold.map((t) => t.range));
 	return plan.deferred.map((target) => toDeferredFoldTarget(view, target.range));
 }
 
@@ -677,12 +973,12 @@ export function applyReadyDeferredFolds(
 	if (stillPending.length === pending.length) return stillPending;
 
 	const { blocks, liveAnchorKeys } = read();
-	const ready = new Map<number, { range: LineRange }>();
+	const ready = new Map<number, LineRange>();
 	for (const target of pending) {
 		if (inside(target)) continue;
 		const block = blockStartingIn(target.from, target.lineTo, target.contents, view.state.doc, blocks);
-		if (block && liveAnchorKeys.has(anchorKey(block.anchor))) ready.set(block.range.startLine, { range: block.range });
+		if (block && liveAnchorKeys.has(anchorKey(block.anchor))) ready.set(block.range.startLine, block.range);
 	}
-	dispatchFoldTargets(view, [...ready.values()]);
+	dispatchFolds(view, [...ready.values()]);
 	return stillPending;
 }
