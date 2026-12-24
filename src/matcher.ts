@@ -5,8 +5,8 @@
  * anchor now belongs to. No Obsidian, CodeMirror, DOM, file or network imports — plain data in,
  * plain data out (fence: F1/F8, enforced by tests/unit/matcher-purity.test.ts). This module does
  * not read or write the fold store, and it does not track moved blocks (F6): the only search
- * outside a stored anchor's matched parent is the G14 file-wide fallback, taken only when the
- * parent itself has no match.
+ * outside a stored anchor's parent is the G14 file-wide fallback, taken only when no parent is
+ * sure.
  *
  * Before any tier, every stored anchor whose full identity (`anchorKey`: kind, indent, sibling
  * index, text, the whole parent chain and order number) names a block is paired with it, one block
@@ -15,35 +15,37 @@
  * blocks left over.
  *
  * Tiers run over *all* anchors in turn — every anchor's exact-text attempt first, then every
- * anchor's positional attempt, then every anchor's fuzzy attempt (G4, C9) — so a fuzzy match can
- * never take a candidate that another anchor already claimed exactly or positionally.
+ * anchor's positional attempt, then every anchor's fuzzy attempt (G4, C9), then the last,
+ * looser same-position try (step 4 below) — so a fuzzy match can never take a candidate that
+ * another anchor already claimed exactly or positionally.
  *
- * Scope (G14 nesting, G7 moved blocks): a stored anchor's eligible candidate pool is "the
- * children of its matched parent", where a parent counts as matched when it has a unique match
- * at *any* tier — not only when its text reads identically. Resolving this is recursive and
- * level-by-level (`matchAncestor`/`scopeFor`): to find a match for one ancestor
- * (`AnchorParentRef`, which carries only `kind` + normalized `text` — no indent or sibling
- * index, so an ancestor can never use tier 2's siblingIndex-and-indent eligibility test the way a
- * real anchor does), first resolve *its own* parent the same way to get its search pool (every
- * candidate under the already-resolved grandparent, or every candidate file-wide once some
- * ancestor above it has no match), then look for a unique candidate of the same kind in that
- * pool: exact text wins outright with no `similarity()` call; otherwise the unique best-scoring
- * candidate at or above `positionalThreshold` wins (there is no separate "fuzzy" bar for an
- * ancestor — lacking any position signal, every same-kind candidate in its pool is already as
- * eligible as tier 2's "same position" set, so the lower bar is the only one that applies). A tie
- * at an ancestor's own best score resolves to no match for that ancestor, same as elsewhere.
- * Once a parent is resolved to a specific matched candidate, the next level's pool is exactly
- * that candidate's real children (by its *current* kind + text, not the stored anchor's possibly
- * stale memory of it) — so a parent that now reads differently (renamed, or itself found only
- * through a fallback) still scopes its own children correctly. A parent with no match at any
- * tier (renamed past its bar) does not demote its children to an empty pool: each child falls
- * back to the *entire* candidate list (G14's "file-wide" fallback), found only once it is itself
- * unique and above its own bar. That fallback is also what keeps a block moved to a different,
- * still-matching parent unclaimed (G7): the still-matching parent's pool stays scoped to its own
- * real children, so the moved block (now sitting under a different, unrelated parent) is simply
- * never in that pool — without this module ever growing a notion of "moved" (F6). The fallback is
- * the *only* out-of-scope search, reached exactly when, and only when, the immediate parent has
- * no match of its own.
+ * The parent rule (G14 nesting, G7 moved blocks). A stored anchor is looked for among the
+ * children of its parent when the parent is sure, and in the whole file when it is not.
+ *
+ *  1. Sure parent (`matchAncestor`/`scopeFor`). An ancestor (`AnchorParentRef`) carries only
+ *     `kind` + normalized `text`. It is searched for among the children of its own parent when
+ *     that one is sure, else among every candidate. One exact text match counts; two or more
+ *     give no sure parent. Otherwise the best same-kind candidate must score at least
+ *     `positionalThreshold` (0.4) and beat the runner-up by at least `PARENT_MARGIN` (0.10,
+ *     allowing `TIE_EPSILON`). Candidates are scored in order of the highest score each could
+ *     get, stopping when no later one can win or come within the margin (every one is scored
+ *     with `skipUnreachable` off). The next level's pool is exactly the matched candidate's
+ *     children, by its *current* kind + text. That pool never holds a block moved under another
+ *     parent, so this module has no notion of a moved block (F6).
+ *  2. No sure parent: the whole file is searched (G14's file-wide fallback), and a
+ *     same-position match must clear the normal bar (0.6, or 0.8 for short lines), as a
+ *     changed-position one does.
+ *  3. No sure parent and the same text in several places: the block whose parent chain reads
+ *     closest is taken, only if its immediate parent scores 0.4 or more against the stored one,
+ *     no other block's chain ties with it, and no other stored parent chain reads as close or
+ *     closer to it. Otherwise the anchor is `ambiguous`. Such blocks are never paired by order,
+ *     so duplicates under two different unsure parents never cross-pair (C18, R8): several
+ *     stored anchors with the same parent chain and text get at most one of them between them.
+ *  4. Last: anchors still unmatched with no sure parent get one same-position try at 0.4.
+ *     Those already found tied are skipped and stay `ambiguous`.
+ *
+ * A top-level block has no parent to find: it is searched in the whole file with the usual bars
+ * (same position 0.4), and takes no part in steps 3 and 4.
  *
  * Within a pool, the three tiers differ only in which candidates are eligible and what threshold
  * applies:
@@ -51,12 +53,9 @@
  *    `similarity()` call). Duplicates (several stored anchors sharing one (scope, text)) pair by
  *    order against the candidates sharing that (scope, text), per E1 — not an E2 tie (C20). This
  *    order-pairing only ever applies within a *real* scope (a true top-level search, or the
- *    children of an actually-matched parent): inside a G14 *fallback* pool (the immediate parent
- *    itself had no match), the exact tier instead requires the match to be unique file-wide —
- *    two or more same-text candidates there are left ambiguous, never paired by order, so
- *    duplicates that happen to sit under two different (both-unresolved) parents never cross-pair
- *    (C18, R8).
- *  - positional: candidate has the same kind, sibling index and indent; score >= 40%.
+ *    children of a sure parent); without a sure parent step 3 decides.
+ *  - positional: candidate has the same kind, sibling index and indent; score >= 40%, or the
+ *    fuzzy bar below when there is no sure parent (step 2).
  *  - fuzzy: candidate has the same kind but *not* the same sibling-index-and-indent pair; score
  *    >= 60% for lines of 20+ characters (the shorter of the two normalized strings), >= 80% for
  *    shorter lines (G4's "shorter text" — the shorter of the *two strings being compared*, not
@@ -122,6 +121,8 @@ export const POSITIONAL_THRESHOLD = 0.4;
 export const FUZZY_THRESHOLD_LONG = 0.6;
 export const FUZZY_THRESHOLD_SHORT = 0.8;
 export const SHORT_LONG_SPLIT = 20;
+/** How far the best-scoring parent must beat the runner-up to be sure. */
+const PARENT_MARGIN = 0.1;
 export const CHUNK_SIZE = 250;
 export const YIELD_EVERY_WORK_UNITS = 4_000_000;
 
@@ -326,6 +327,8 @@ interface Run {
 	index: CandidateIndex;
 	words: Map<string, Words>;
 	ancestorMemo: Map<string, number | null>;
+	/** The distinct parent chains of `stored`, as text; worked out when step 3 first needs them. */
+	storedChains?: string[];
 }
 
 function wordsOf(run: Run, text: string): Words {
@@ -340,65 +343,117 @@ function compare(run: Run, a: string, b: string): number {
 	return similarityModule.similarity(a, b);
 }
 
-/** The exact skip: true when `similarity(a, b)` cannot reach `bar` whatever the edit distance
- * turns out to be. The bound uses the real word overlap and the smallest edit distance the two
- * lengths allow (their difference), blended evenly as src/similarity.ts does, so it is never
- * below the real score. A bound within `TIE_EPSILON` of the bar is compared. */
-function skipUnreachable(run: Run, a: string, b: string, bar: number): boolean {
-	if (!run.opts.skipUnreachable || a === b) return false;
+/** The highest score `similarity(a, b)` could give: the real word overlap and the smallest edit
+ * distance the two lengths allow (their difference), blended evenly as src/similarity.ts does,
+ * so it is never below the real score. */
+function bestPossible(run: Run, a: string, b: string): number {
+	if (a === b) return 1;
+	if (a.length === 0 || b.length === 0) return 0;
 	const wordsA = wordsOf(run, a);
 	const wordsB = wordsOf(run, b);
 	const [fewer, more] = wordsA.counts.size <= wordsB.counts.size ? [wordsA, wordsB] : [wordsB, wordsA];
 
-	let best = 0;
-	if (a.length > 0 && b.length > 0) {
-		let shared = 0;
-		for (const [word, count] of fewer.counts) shared += Math.min(count, more.counts.get(word) ?? 0);
-		const union = wordsA.total + wordsB.total - shared;
-		const edit = 1 - Math.abs(a.length - b.length) / Math.max(a.length, b.length);
-		best = union === 0 ? 0 : 0.5 * (shared / union) + 0.5 * edit;
-	}
-	if (best >= bar - TIE_EPSILON) return false;
+	let shared = 0;
+	for (const [word, count] of fewer.counts) shared += Math.min(count, more.counts.get(word) ?? 0);
+	const union = wordsA.total + wordsB.total - shared;
+	const edit = 1 - Math.abs(a.length - b.length) / Math.max(a.length, b.length);
+	return union === 0 ? 0 : 0.5 * (shared / union) + 0.5 * edit;
+}
 
-	run.meter.add(SKIP_BASE_UNITS + SKIP_WORD_UNITS * fewer.counts.size);
+/** The work of looking at a pair's words without comparing it. */
+function skipUnits(run: Run, a: string, b: string): number {
+	return SKIP_BASE_UNITS + SKIP_WORD_UNITS * Math.min(wordsOf(run, a).counts.size, wordsOf(run, b).counts.size);
+}
+
+/** The exact skip: true when `similarity(a, b)` cannot reach `bar` whatever the edit distance
+ * turns out to be. A bound within `TIE_EPSILON` of the bar is compared. */
+function skipUnreachable(run: Run, a: string, b: string, bar: number): boolean {
+	if (!run.opts.skipUnreachable || a === b) return false;
+	if (bestPossible(run, a, b) >= bar - TIE_EPSILON) return false;
+
+	run.meter.add(skipUnits(run, a, b));
 	return true;
 }
 
-/** Resolves one ancestor reference (`ref`) to a unique matching candidate within `scope`, or
- * `null` if none exists (R9). An ancestor has no indent or sibling index of its own (see the
- * file comment), so it skips straight from exact text to a single blended bar
- * (`positionalThreshold`) rather than running separate positional/fuzzy tiers — every same-kind
- * candidate in the scope is already as eligible as a real anchor's "same position" set would be,
- * since there is no position signal available to narrow it further. Not routed through
- * `ComparisonCounter`: like the parent-chain tiebreak elsewhere in this file, resolving an
- * ancestor's own identity is a prerequisite for *finding* a stored anchor's scope, not one of
- * that anchor's own tier-2/tier-3 comparisons, so these calls aren't counted by `chunkSize`.
- * They do count as work for pacing. */
+/** The sure parent for one ancestor reference (`ref`) within `scope`, or `null` when there is
+ * none (step 1 of the parent rule, see the file comment). An ancestor has no indent or sibling
+ * index of its own, so there are no positional or fuzzy tiers for it: every same-kind candidate
+ * is compared against `positionalThreshold` and against the runner-up. Not routed through
+ * `ComparisonCounter`: finding a stored anchor's scope is not one of that anchor's own
+ * tier-2/tier-3 comparisons, so these calls aren't counted by `chunkSize`. They do count as
+ * work for pacing. */
 async function resolveAncestorMatch(run: Run, ref: AnchorParentRef, scope: string): Promise<number | null> {
 	const exact = run.index.sameText(scope, ref.kind, ref.text);
 	if (exact.length === 1) return exact[0];
-	if (exact.length > 1) return null; // duplicate ancestor text in one scope — ambiguous
+	if (exact.length > 1) return null; // duplicate ancestor text in one scope — no sure parent
+
+	// With the skip on, the candidates that could score highest come first.
+	const ranked: { index: number; bound: number }[] = [];
+	for (const index of run.index.sameKind(scope, ref.kind)) {
+		let bound = Number.POSITIVE_INFINITY;
+		if (run.opts.skipUnreachable) {
+			const text = run.candidates[index].text;
+			bound = bestPossible(run, ref.text, text);
+			run.meter.add(skipUnits(run, ref.text, text));
+			if (run.meter.due) await run.meter.pause();
+		}
+		ranked.push({ index, bound });
+	}
+	if (run.opts.skipUnreachable) ranked.sort((a, b) => b.bound - a.bound);
 
 	const bar = run.opts.positionalThreshold;
-	let bestScore = Number.NEGATIVE_INFINITY;
+	let best = Number.NEGATIVE_INFINITY;
+	let second = Number.NEGATIVE_INFINITY;
 	let bestIdx = -1;
-	let tieCount = 0;
-	for (const i of run.index.sameKind(scope, ref.kind)) {
-		const text = run.candidates[i].text;
-		if (!skipUnreachable(run, ref.text, text, bar)) {
-			const score = compare(run, ref.text, text);
-			if (score > bestScore + TIE_EPSILON) {
-				bestScore = score;
-				bestIdx = i;
-				tieCount = 1;
-			} else if (tiedScores(score, bestScore)) {
-				tieCount++;
-			}
+	for (const { index, bound } of ranked) {
+		// Below this no candidate can win, or keep the best one from being sure.
+		const needed = best >= bar ? best - PARENT_MARGIN : bar;
+		if (bound < needed - TIE_EPSILON) break;
+		const score = compare(run, ref.text, run.candidates[index].text);
+		if (score > best) {
+			second = best;
+			best = score;
+			bestIdx = index;
+		} else if (score > second) {
+			second = score;
 		}
 		if (run.meter.due) await run.meter.pause();
 	}
-	if (bestIdx !== -1 && tieCount === 1 && bestScore >= bar) return bestIdx;
-	return null;
+	return best >= bar && best - second >= PARENT_MARGIN - TIE_EPSILON ? bestIdx : null;
+}
+
+/** Step 3 of the parent rule: of `free`, the blocks holding `anchor`'s text, the one whose parent
+ * chain reads closest to its own, or `null` when none may be taken (see the file comment). */
+async function closestByChain(run: Run, anchor: Anchor, free: readonly number[]): Promise<number | null> {
+	const own = chainText(anchor);
+	let best = Number.NEGATIVE_INFINITY;
+	let winners: number[] = [];
+	for (const c of free) {
+		const score = compare(run, own, run.index.chainText(c));
+		if (score > best + TIE_EPSILON) {
+			best = score;
+			winners = [c];
+		} else if (tiedScores(score, best)) {
+			winners.push(c);
+		}
+		if (run.meter.due) await run.meter.pause();
+	}
+	if (winners.length !== 1) return null;
+
+	const [winner] = winners;
+	const mine = anchor.parentChain[anchor.parentChain.length - 1];
+	const chain = run.candidates[winner].parentChain;
+	const theirs = chain[chain.length - 1];
+	if (theirs === undefined || theirs.kind !== mine.kind) return null;
+	if (compare(run, mine.text, theirs.text) < run.opts.positionalThreshold) return null;
+
+	run.storedChains ??= [...new Set(run.stored.map(chainText))];
+	for (const other of run.storedChains) {
+		if (other === own || other === "") continue;
+		if (compare(run, other, run.index.chainText(winner)) >= best - TIE_EPSILON) return null;
+		if (run.meter.due) await run.meter.pause();
+	}
+	return winner;
 }
 
 /** Resolves `chain` (an ancestor lineage prefix, outermost first) to the matched candidate for
@@ -417,10 +472,9 @@ async function matchAncestor(run: Run, chain: AnchorParentRef[]): Promise<number
 	return result;
 }
 
-/** The scope a block with parent chain `chain` is searched in (G14/G7, see the file comment),
- * plus whether that is the G14 file-wide fallback (R8: the fallback must require a *unique*
- * exact-text match in `runExactTier`, never an order-paired one). An empty chain has no parent
- * to match or fail, so it searches every candidate — and that is a real (non-fallback) scope. */
+/** The scope a block with parent chain `chain` is searched in (see the file comment), plus
+ * whether that is the G14 file-wide fallback for want of a sure parent. An empty chain has no
+ * parent to find, so it searches every candidate — and that is a real (non-fallback) scope. */
 async function scopeFor(run: Run, chain: AnchorParentRef[]): Promise<{ scope: string; fallback: boolean }> {
 	if (chain.length === 0) return { scope: FILE_WIDE, fallback: false };
 
@@ -434,8 +488,8 @@ interface PendingAnchor {
 	index: number;
 	/** Where this anchor's candidates are looked for (before any tier-specific filter). */
 	scope: string;
-	/** True when `scope` is the G14 file-wide fallback (this anchor's immediate parent has no
-	 * match of its own), rather than a real scope — see `runExactTier`'s uniqueness guard (R8). */
+	/** True when `scope` is the G14 file-wide fallback (this anchor has no sure parent), rather
+	 * than a real scope — steps 2 to 4 of the parent rule apply. */
 	fallback: boolean;
 }
 
@@ -483,7 +537,8 @@ async function pairByKey(
  * position — so a stored anchor past the end of its group's remaining candidates (E1: "fewer
  * duplicates now") is left pending here, never remapped onto a different duplicate and never
  * marked ambiguous — duplicates are E1 pairing, not an E2 tie (C20). No `similarity()` call:
- * exact text is plain string equality. */
+ * exact text is plain string equality. Without a sure parent, a text held by several blocks is
+ * not paired by order: `closestByChain` picks one block or none. */
 async function runExactTier(run: Run, pending: PendingAnchor[], consumed: boolean[], results: MatchResult[]): Promise<PendingAnchor[]> {
 	const { stored, candidates, meter } = run;
 	const groups = new Map<string, { storedIdxs: number[]; candidateIdxs: readonly number[]; fallback: boolean }>();
@@ -506,20 +561,19 @@ async function runExactTier(run: Run, pending: PendingAnchor[], consumed: boolea
 
 	const resolvedStoredIdx = new Set<number>();
 	for (const group of groups.values()) {
-		// R8: inside a G14 fallback pool (this group's anchors have no matched parent of their
-		// own), the exact tier must claim only a *unique* file-wide match — two or more
-		// same-text candidates here are genuinely ambiguous (they may sit under two different,
-		// unrelated, both-unresolved parents), never order-paired as if they were true E1
-		// duplicates under one real parent (C18).
+		let free = group.candidateIdxs.filter((c) => !consumed[c]);
+		// Step 3: the same text in several places with no sure parent.
 		if (group.fallback && group.candidateIdxs.length > 1) {
+			const winner = await closestByChain(run, stored[group.storedIdxs[0]], free);
+			// One block at most: every other member of the group is `ambiguous`, and none goes on
+			// to the later tiers, where it could take one of the other same-text blocks.
 			for (const storedIdx of group.storedIdxs) {
 				results[storedIdx] = { tier: "none", reason: "ambiguous" };
 				resolvedStoredIdx.add(storedIdx);
 			}
-			continue;
+			if (winner === null) continue;
+			free = [winner];
 		}
-
-		const free = group.candidateIdxs.filter((c) => !consumed[c]);
 		const pairs = new Map<number, number>(); // storedIdx -> candidateIdx
 		const usedCandidates = new Set<number>();
 
@@ -652,7 +706,7 @@ async function runScoredTier(
 	reasonHint: Map<number, NoMatchReason>,
 	poolFor: (anchor: Anchor, scope: string) => readonly number[],
 	eligible: (anchor: Anchor, candidate: Anchor) => boolean,
-	thresholdFor: (anchor: Anchor, candidate: Anchor) => number,
+	thresholdFor: (pending: PendingAnchor, candidate: Anchor) => number,
 	tier: "positional" | "fuzzy",
 	counter: ComparisonCounter,
 ): Promise<PendingAnchor[]> {
@@ -674,7 +728,7 @@ async function runScoredTier(
 				for (const c of pool) {
 					if (!open(c)) continue;
 					const candidate = candidates[c];
-					const bar = thresholdFor(anchor, candidate);
+					const bar = thresholdFor(p, candidate);
 					if (!skipUnreachable(run, anchor.text, candidate.text, bar)) {
 						const score = await counter.score(run, anchor.text, candidate.text);
 						if (score >= bar) scored.push({ candidateIdx: c, score });
@@ -741,7 +795,7 @@ function fuzzyThreshold(anchorText: string, candidateText: string, opts: Resolve
 /**
  * Matches every anchor in `stored` against `candidates`, returning one result per stored anchor
  * in input order. Never throws, including on empty `stored`, empty `candidates`, or both (C24).
- * See the file comment for the scoping, tiering, ambiguity and pacing rules.
+ * See the file comment for the parent rule, tiering, ambiguity and pacing.
  */
 export async function matchAnchors(
 	stored: Anchor[],
@@ -789,7 +843,8 @@ export async function matchAnchors(
 		reasonHint,
 		(anchor, scope) => run.index.samePosition(scope, anchor),
 		() => true,
-		() => opts.positionalThreshold,
+		// Step 2: without a sure parent, the same position is no reason for a lower bar.
+		(p, candidate) => (p.fallback ? fuzzyThreshold(stored[p.index].text, candidate.text, opts) : opts.positionalThreshold),
 		"positional",
 		counter,
 	);
@@ -805,10 +860,31 @@ export async function matchAnchors(
 			// Tier 3 is every same-kind block that is *not* at the same sibling index and indent
 			// (that is Tier 2's territory), so the two tiers partition a scope cleanly.
 			(anchor, candidate) => !(candidate.siblingIndex === anchor.siblingIndex && candidate.indent === anchor.indent),
-			(anchor, candidate) => fuzzyThreshold(anchor.text, candidate.text, opts),
+			(p, candidate) => fuzzyThreshold(stored[p.index].text, candidate.text, opts),
 			"fuzzy",
 			counter,
 		);
+	}
+
+	// Step 4: one same-position try at the lower bar for those with no sure parent, but for the
+	// ones already found tied.
+	const loose = pending.filter((p) => p.fallback && reasonHint.get(p.index) !== "ambiguous");
+	if (loose.length > 0) {
+		const unmatched = await runScoredTier(
+			run,
+			loose,
+			consumed,
+			results,
+			reasonHint,
+			(anchor, scope) => run.index.samePosition(scope, anchor),
+			() => true,
+			() => opts.positionalThreshold,
+			"positional",
+			counter,
+		);
+		const matched = new Set(loose);
+		for (const p of unmatched) matched.delete(p);
+		pending = pending.filter((p) => !matched.has(p));
 	}
 
 	for (const p of pending) {
