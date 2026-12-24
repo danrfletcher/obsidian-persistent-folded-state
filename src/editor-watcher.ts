@@ -63,6 +63,11 @@
  * record was matched against other text: Obsidian restores by line number, and a recorded stale
  * fold would be matched and protected by the open pass like one of the user's.
  *
+ * A switch from Reading view back to the editor (src/mode-switch.ts) marks the pane's editor while
+ * Obsidian runs it: the fold effects that arrive then are Obsidian's. They are not recorded, logged,
+ * kept for a running pass or counted by the native-restore guard, and the unfolds are put back when
+ * the switch is done. The text changes of such transactions are handled like any other.
+ *
  * Non-Markdown views (editorInfoField resolving to no file, or a file whose extension isn't
  * "md") are ignored entirely: neither the settle timer, the fold recorder nor the restore ever
  * runs for them (F3: no fold is ever applied outside a Markdown editor).
@@ -132,6 +137,7 @@ import { foldedRanges, foldEffect, unfoldEffect } from "@codemirror/language";
 import { ViewPlugin, type EditorView, type ViewUpdate, type PluginValue } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
 import { classifyTransaction } from "./transaction-classifier";
+import { seeModeSwitch } from "./mode-switch";
 import { hasUserFolds, recordFoldEffects } from "./fold-recorder";
 import { NoteTrack, type NoteRecord } from "./note-track";
 import { SettleDebouncer } from "./settle-debounce";
@@ -644,7 +650,9 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 				this.moveTo(path, classifyTransaction(first) === "non-user" ? null : update.startState.doc);
 			}
 			keepPassLog(update.view, path);
-			for (const tr of update.transactions) noteFoldEffects(update.view, tr);
+			// Read now: the mark is gone by the time anything deferred runs.
+			const switching = seeModeSwitch(update.view, update.transactions);
+			if (!switching) for (const tr of update.transactions) noteFoldEffects(update.view, tr);
 			if (!path) return;
 
 			// Folds that come with a note loaded into the editor are Obsidian's own restore, by line
@@ -659,13 +667,13 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 					// both types and folds is described in `tr.state`.
 					if (cls === "user" && this.note) noteTrack.typed(this.note, this, tr);
 					const copy = cls === "non-user" && this.isCopy(tr);
-					const read = hasUserFolds(tr) ? noteTrack.refresh(path) : null;
-					if (!stale) recordFoldEffects(deps.store, path, tr, deps.diagnosticLog, read);
+					const read = !switching && hasUserFolds(tr) ? noteTrack.refresh(path) : null;
+					if (!stale && !switching) recordFoldEffects(deps.store, path, tr, deps.diagnosticLog, read);
 					// What a running (or coming) restore pass has to know about.
 					if (cls === "non-user" && !copy && !tr.newDoc.eq(tr.startState.doc)) {
 						logOutsideChange(update.view, path, deps.store, tr.changes, tr.startState.doc, tr.newDoc);
 					} else logTyped(update.view, tr);
-					if (!stale) logActions(update.view, tr, path, deps.store);
+					if (!stale && !switching) logActions(update.view, tr, path, deps.store);
 					if (copy) this.copies.trigger(path);
 					if (cls === "non-user" && !copy) {
 						this.copies.cancel(); // the pass this change starts shows the folds

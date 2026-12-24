@@ -221,7 +221,9 @@ export async function makePluginRig({ files = {}, guardDelaysMs = [50, 200], dis
 		return (plugin.store.get(path)?.folds ?? []).every((raw) => keys.has(anchorKey(parseAnchor(raw)!)));
 	};
 
-	return { app, vault, plugin, gate, sets, saved, makePane, fileOpen, switchTo, outsideWrite, deliver, stored, dormant, logged, keysFit };
+	const leafOf = (view: EditorView): MarkdownView => panes.get(view)!.leaf;
+
+	return { app, vault, plugin, gate, sets, saved, makePane, leafOf, fileOpen, switchTo, outsideWrite, deliver, stored, dormant, logged, keysFit };
 }
 
 export type PluginRig = Awaited<ReturnType<typeof makePluginRig>>;

@@ -180,6 +180,11 @@ export class MarkdownView {
 	getMode(): "source" | "preview" {
 		return this.mode;
 	}
+	/** Stands in for Obsidian's private `setMode`, which the plugin wraps. Does nothing;
+	 * tests/reading-view-rig.ts puts a copy of the real one here. */
+	setMode(_mode: unknown): Promise<boolean> {
+		return Promise.resolve(false);
+	}
 	getViewType(): string {
 		return "markdown";
 	}

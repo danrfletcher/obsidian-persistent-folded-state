@@ -113,11 +113,15 @@
  * `restoreOnOpen` only once the pane shows the right note with its real text. `loadWaits` holds
  * those waits; `onunload()` cancels them all.
  *
+ * Reading view trips: `installModeSwitch` (src/mode-switch.ts) wraps Obsidian's private
+ * `MarkdownView.prototype.setMode` so that coming back from Reading view keeps the editor's folds
+ * and the Properties block. `onunload()` undoes it. It adds no command, setting or vault write.
+ *
  * Keys follow typing: `noteTrack` (src/note-track.ts) holds the typed edits the stored keys do not
  * know about yet. Every flush made here applies them first, and a rename or delete moves or drops
  * them with the note.
  */
-import { editorInfoField, Events, Plugin } from "obsidian";
+import { editorInfoField, Events, MarkdownView, Plugin } from "obsidian";
 import type { TFile } from "obsidian";
 import type { EditorView } from "@codemirror/view";
 import { FoldStore } from "./fold-store";
@@ -126,6 +130,7 @@ import { DiagnosticLogWriter } from "./diagnostic-log-writer";
 import type { DiagnosticSink } from "./diagnostic-log";
 import { PersistentFoldedStateSettingTab } from "./settings-tab";
 import { createEditorWatcher } from "./editor-watcher";
+import { installModeSwitch } from "./mode-switch";
 import { NoteTrack } from "./note-track";
 import { restoreOnOpenWhenLoaded } from "./open-wait";
 import { LoadWaitRegistry, PassGate, normaliseLineEndings } from "./load-wait";
@@ -168,6 +173,8 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 	/** PR-3: the waits of the settled-change and first-open-baseline passes, apart from `loadWaits`
 	 * (starting one for a pane cancels that pane's earlier one, and these must not cancel an open pass). */
 	private readonly passGate = new PassGate<EditorView>();
+	/** Undoes the `setMode` wrapper. Set in `onload()`, called in `onunload()`. */
+	private undoModeSwitch: (() => void) | null = null;
 	/** Warkworth-46 PR-1: the diagnostic log writer. Created in `onload()`, drained in `onunload()`. */
 	diagnosticLog: DiagnosticLogWriter | null = null;
 
@@ -243,6 +250,7 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 		// was already open across a disable/re-enable cycle, which is otherwise never
 		// reconfigured for the rest of the session (see the file comment's T2 entry).
 		this.app.workspace.updateOptions();
+		this.undoModeSwitch = installModeSwitch(MarkdownView.prototype, diagnosticSink);
 
 		// E12: a mobile app kill, backgrounding the app or switching tabs can all end a session
 		// without `onunload` ever running — flush at once (not after the 150ms debounce) on each.
@@ -416,6 +424,8 @@ export default class PersistentFoldedStatePlugin extends Plugin {
 		// timer or listener behind.
 		this.loadWaits.cancelAll();
 		this.passGate.cancelAll();
+		this.undoModeSwitch?.();
+		this.undoModeSwitch = null;
 		// E9: no embed listener or observer outlives the plugin, and nothing queued is recorded.
 		this.embedRecorder?.dispose();
 		this.embedRecorder = null;
