@@ -37,6 +37,9 @@
  * anchor is described over the slice text with `buildAnchors`, the same builder a note's folds
  * use, never over the whole source note.
  *
+ * An unfold click that lowers the embed record's stored count also writes one `embed` /
+ * `unfolded` diagnostic line under the host's path.
+ *
  * Writes only to the store, which flushes through its own debounce. Reads the host's and the
  * targets' text through injected readers and writes to no note (F7) and no browser storage (F10).
  * Jobs run one at a time in click order, so a rapid fold, unfold, fold lands as the last click.
@@ -50,8 +53,9 @@ import { EMBED_CAPABILITIES } from "./embed-capabilities";
 import type { EmbedCapability, EmbedHostModeId, EmbedKind } from "./embed-capabilities";
 import { detectEmbedHost } from "./embed-host";
 import type { EmbedHost } from "./embed-host";
+import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } from "./diagnostic-log";
 import { findEmbeds, parseEmbedLinktext } from "./embed-key";
-import { HostComparisonBudget, planEmbedRematch } from "./embed-rematch";
+import { planEmbedRematch } from "./embed-rematch";
 import { sliceEmbed } from "./embed-slice";
 import { normalizeText } from "./normalize";
 import type { EmbedFoldRecord, EmbedIdentity, EmbedLinkId, StoredAnchor } from "./types";
@@ -355,6 +359,8 @@ export interface EmbedFoldRecorderDeps {
 	capabilities?: Readonly<Record<EmbedHostModeId, Readonly<Record<EmbedKind, EmbedCapability>>>>;
 	/** Defaults to `event.isTrusted`; a test overrides it, since jsdom marks every event untrusted. */
 	isTrusted?: (event: Event) => boolean;
+	/** Where an unfold that lowers a record's count is logged (paths and counts only). */
+	diagnosticLog?: DiagnosticSink;
 }
 
 /** Everything read from the DOM when the user acted on an arrow. */
@@ -631,7 +637,31 @@ export class EmbedFoldRecorder {
 
 		const existing = await this.currentRecord(resolved);
 		const next = applyEmbedFold(existing, resolved.identity, resolved.sliceHash, anchor, job.folded);
-		if (next !== null) this.deps.store.setEmbed(next);
+		if (next === null) return;
+		const stored = recordCounts(this.deps.store.getEmbed(resolved.identity));
+		this.deps.store.setEmbed(next);
+		// Only an unfold of an anchor that was stored counts: a fold that merely collapses old
+		// entries sharing a key is not a drop the user made.
+		const key = anchorKey(anchor);
+		const removed =
+			!job.folded &&
+			(existing?.folds ?? []).some((raw) => {
+				const parsed = parseAnchor(raw);
+				return parsed !== null && anchorKey(parsed) === key;
+			});
+		if (removed && next.folds.length < stored.folds) {
+			reportDiagnostic(
+				this.deps.diagnosticLog,
+				diagnosticEntry({
+					path: next.host,
+					pass: "embed",
+					outcome: "unfolded",
+					editorLen: job.hostText.length,
+					before: stored,
+					after: recordCounts(next),
+				}),
+			);
+		}
 	}
 
 	/**
@@ -656,7 +686,6 @@ export class EmbedFoldRecorder {
 			storedHash: existing.contentHash,
 			sliceHash: resolved.sliceHash,
 			candidates: buildAnchors(resolved.sliceText),
-			budget: new HostComparisonBudget(),
 			yieldToHost: () => new Promise<void>((resolve) => window.setTimeout(resolve, 0)),
 		});
 		// Read again: the restore may have refreshed the record while the planner was yielding.

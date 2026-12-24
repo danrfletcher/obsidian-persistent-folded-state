@@ -154,21 +154,8 @@ describe("planRestore: E3 — a fold the user unfolded since the snapshot is not
 	});
 });
 
-describe("planRestore: E6 — a capped match is never folded", () => {
-	it("tier none / reason capped is skipped, same as any other 'none'", () => {
-		const text = "## Tuesday\nbody";
-		const stored = storedFrom(text);
-		const candidates = candidatesFrom(text);
-		const matches = matchesFor(stored, { 0: { tier: "none", reason: "capped" } });
-
-		const plan = planRestore(baseInput({ stored, matches, candidates }));
-		expect(plan.toFold).toEqual([]);
-		expect(plan.deferred).toEqual([]);
-	});
-});
-
 describe("planRestore: F4 — a block absent from the map is never folded", () => {
-	it.each(["no-candidate", "below-threshold", "ambiguous", "capped"] as const)(
+	it.each(["no-candidate", "below-threshold", "ambiguous"] as const)(
 		"tier none (reason %s) never produces a fold target",
 		(reason) => {
 			const text = "## Tuesday\nbody";

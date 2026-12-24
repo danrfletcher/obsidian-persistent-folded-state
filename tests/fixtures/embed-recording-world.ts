@@ -113,7 +113,8 @@ export class World {
 	private readonly texts = new Map<string, string>();
 
 	/** `opts.app` reuses an existing mock app (the plugin's own); `opts.attach` false builds the
-	 * recorder without attaching it, for a test whose recorder is the plugin's. */
+	 * recorder without attaching it, for a test whose recorder is the plugin's.
+	 * `overrides.diagnosticLog` gives the recorder a log sink. */
 	constructor(overrides: Partial<EmbedFoldRecorderDeps> = {}, opts: { app?: App; attach?: boolean } = {}) {
 		this.app = opts.app ?? new App();
 		this.depsOverrides = overrides;

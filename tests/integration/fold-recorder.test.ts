@@ -14,9 +14,16 @@ import { codeFolding, foldEffect, foldedRanges, unfoldEffect } from "@codemirror
 import { editorInfoField } from "../../tests/mocks/obsidian";
 import { FoldStore, hashText } from "../../src/fold-store";
 import { createEditorWatcher } from "../../src/editor-watcher";
-import { OWN_FOLD_ANNOTATION } from "../../src/fold-recorder";
+import { OWN_FOLD_ANNOTATION, recordFoldEffects } from "../../src/fold-recorder";
+import { buildAnchors } from "../../src/anchors";
 import type { DiagnosticEntry, DiagnosticSink } from "../../src/diagnostic-log";
 import type { FileFoldRecord } from "../../src/types";
+
+/** The real `buildAnchors`, wrapped so calls can be counted. */
+vi.mock("../../src/anchors", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../src/anchors")>();
+	return { ...actual, buildAnchors: vi.fn(actual.buildAnchors) };
+});
 
 const FIXTURE_PATH = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "fixture-note.md");
 const FIXTURE_TEXT = readFileSync(FIXTURE_PATH, "utf8");
@@ -262,8 +269,8 @@ describe("fold recorder integration (real EditorState/EditorView over the fixtur
 			view.dispatch({ effects: [foldEffect.of({ from: taskFrom, to: taskFrom + 1 })] });
 			expect(store.get(NOTE_PATH)?.folds).toHaveLength(2);
 
-			// Rewrite the folded heading's own text while it's folded (e.g. the user typing in
-			// it, or an external agent rewriting "## Tuesday" -> "## Tuesday v2") — no fold or
+			// Rewrite the folded heading's own text while it's folded (the user typing in
+			// it, making it "## Tuesday v2") — no fold or
 			// unfold effect in this transaction, so the stored record isn't touched by it. The
 			// edit is an insertion at the line's end rather than a replace of the fold's own
 			// anchor span: CM6 itself drops a fold whose exact range was replaced outright
@@ -271,7 +278,7 @@ describe("fold recorder integration (real EditorState/EditorView over the fixtur
 			// case from the one R4 is about (the fold's range survives; only the line's text
 			// changed), so this is the faithful way to reproduce it.
 			const headingLine = view.state.doc.line(LINES.heading);
-			view.dispatch({ changes: { from: headingLine.to, to: headingLine.to, insert: " v2" } });
+			view.dispatch({ changes: { from: headingLine.to, to: headingLine.to, insert: " v2" }, userEvent: "input.type" });
 
 			// Both live CM6 fold ranges survive the text edit untouched (still the same mapped
 			// positions); unfold the one whose own text drifted (position order puts the
@@ -284,18 +291,11 @@ describe("fold recorder integration (real EditorState/EditorView over the fixtur
 			view.dispatch({ effects: [unfoldEffect.of(liveFolded[0])] });
 
 			// R4: the *other* stored fold — never touched by this transaction at all — must
-			// survive. This is the actual guarantee R4 restores: handling one fold/unfold never
-			// rewrites (and so never erases) anything the transaction's own effects didn't
-			// mention. Whether the drifted entry itself is also removed is a separate, known
-			// limitation: once a folded block's own text changes in an earlier, untouched
-			// transaction, the recorder (which matches by structural identity, not by CM6's
-			// live decoration position) can no longer recognise a later unfold at that position
-			// as targeting the same stored anchor — reconciling identity across a text edit is
-			// the matcher's job (PR-4's fuzzy tiers), not the recorder's; the stale entry is
-			// simply left for the next restore to resolve, the same as any other anchor whose
-			// text has drifted since it was last recorded.
+			// survive: handling one fold/unfold never rewrites (and so never erases) anything the
+			// transaction's own effects didn't mention. The renamed heading's own entry was brought
+			// up to date with the typing first, so the unfold removes it.
 			const remaining = store.get(NOTE_PATH)?.folds ?? [];
-			expect(remaining.some((entry) => (entry as { kind: string }).kind === "task")).toBe(true);
+			expect(remaining.map((entry) => (entry as { kind: string }).kind)).toEqual(["task"]);
 		});
 	});
 
@@ -308,7 +308,7 @@ describe("fold recorder integration (real EditorState/EditorView over the fixtur
 			// in the same transaction fold a range that (only after the insert) falls inside it.
 			// Against `tr.startState` this would describe the wrong block (or throw past the
 			// old document's end); against `tr.state` (R5's fix) it must describe "NEW LINE"
-			// (normalized, per PR-5's anchor-based describeFold: lower-cased, "new line").
+			// (normalized, per the anchor-based foldDescriber: lower-cased, "new line").
 			const insert = "NEW LINE\n";
 			view.dispatch({
 				changes: { from: 0, to: 0, insert },
@@ -549,5 +549,46 @@ describe("fold recorder: dormant and contentHash (E15)", () => {
 
 		expect(store.get(NOTE_PATH)?.folds).toHaveLength(1);
 		expect(store.get(NOTE_PATH)?.contentHash).toBe(STALE_HASH); // a later pass still sees the old hash
+	});
+});
+
+describe("fold recorder: one parse per transaction", () => {
+	const COUNT = 1036;
+	const TEXT = Array.from({ length: COUNT }, (_, i) => `- item ${i}\n  - detail ${i}`).join("\n");
+
+	function setup(): { store: FoldStore; state: EditorState; ranges: { from: number; to: number }[] } {
+		const { store } = makeStore();
+		const state = EditorState.create({ doc: TEXT, extensions: [codeFolding()] });
+		const ranges = Array.from({ length: COUNT }, (_, i) => {
+			const line = state.doc.line(i * 2 + 1);
+			return { from: line.to, to: state.doc.line(i * 2 + 2).to };
+		});
+		vi.mocked(buildAnchors).mockClear();
+		return { store, state, ranges };
+	}
+
+	it("E28: stores 1,036 items folded in one transaction, and removes them all in another, with one buildAnchors call each", () => {
+		const { store, state, ranges } = setup();
+
+		const folded = state.update({ effects: ranges.map((r) => foldEffect.of(r)) });
+		recordFoldEffects(store, NOTE_PATH, folded);
+		expect(buildAnchors).toHaveBeenCalledTimes(1);
+		expect(store.get(NOTE_PATH)?.folds).toHaveLength(COUNT);
+
+		vi.mocked(buildAnchors).mockClear();
+		recordFoldEffects(store, NOTE_PATH, folded.state.update({ effects: ranges.map((r) => unfoldEffect.of(r)) }));
+		expect(buildAnchors).toHaveBeenCalledTimes(1);
+		expect(store.get(NOTE_PATH)?.folds).toHaveLength(0);
+	});
+
+	it.each<[string, (state: EditorState, range: { from: number; to: number }) => ReturnType<EditorState["update"]>]>([
+		["with no fold effect", (state) => state.update({ changes: { from: 0, insert: "x" } })],
+		["tagged OWN_FOLD_ANNOTATION", (state, range) => state.update({ effects: foldEffect.of(range), annotations: OWN_FOLD_ANNOTATION.of(true) })],
+	])("makes no buildAnchors call and no store write for a transaction %s", (_label, transaction) => {
+		const { store, state, ranges } = setup();
+		const set = vi.spyOn(store, "set");
+		recordFoldEffects(store, NOTE_PATH, transaction(state, ranges[0]));
+		expect(buildAnchors).not.toHaveBeenCalled();
+		expect(set).not.toHaveBeenCalled();
 	});
 });

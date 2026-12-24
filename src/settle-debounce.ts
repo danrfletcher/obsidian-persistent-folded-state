@@ -33,6 +33,11 @@ export class SettleDebouncer<T> {
 		}, this.delayMs);
 	}
 
+	/** True while a trigger has not fired yet. */
+	get pending(): boolean {
+		return this.timer !== null;
+	}
+
 	/** Clears any pending timer without firing it. Idempotent. */
 	cancel(): void {
 		if (this.timer !== null) {

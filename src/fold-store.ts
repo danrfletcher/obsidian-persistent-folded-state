@@ -42,16 +42,21 @@
  * Warkworth-46 PR-4 (E14): `load()` removes from each note's and each embed's `dormant` list every
  * anchor that is also in its `folds` list (src/dedupe-store.ts), logs one `load-cleanup` line per
  * cleaned record, and writes the cleaned data back at once; clean data writes nothing.
+ *
+ * Every removal that takes stored folds with it is logged: a note's record deleted or overwritten
+ * by a rename (`vault` / `removed`) or pruned at load (`load-cleanup` / `removed`), and embed
+ * records deleted, pruned or overwritten (`embed` / `removed`, one line per host). The Forget
+ * methods and dormant expiry write no line.
  */
 import type { EmbedFoldRecord, EmbedIdentity, EmbedLinkId, FileFoldRecord, StoreData } from "./types";
 import { parseAnchor } from "./anchors";
 import { expireDormant, parseDormantAnchor } from "./dormant";
 import { dedupeFoldsDormant } from "./dedupe-store";
-import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink, type RecordCounts } from "./diagnostic-log";
+import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticPass, type DiagnosticSink, type RecordCounts } from "./diagnostic-log";
 import { expireEmbedRecords, isValidDormantSince, nextEmbedDormancy } from "./embed-dormant";
 import type { EmbedPresence } from "./embed-dormant";
 import { deleteFiles, pruneOrphanFiles, renameFiles } from "./vault-lifecycle";
-import { deleteEmbeds, migrateEmbedHeading, pruneOrphanEmbeds, renameEmbeds } from "./embed-lifecycle";
+import { deleteEmbeds, migrateEmbedHeading, pruneOrphanEmbeds, remapPath, renameEmbeds } from "./embed-lifecycle";
 import type { HeadingMigration } from "./embed-lifecycle";
 
 /** Bumped only if a later PR needs to migrate an incompatible on-disk shape. An unrecognised
@@ -70,7 +75,8 @@ export interface FoldStoreOptions {
 	 * `Date.now`; overridable so a test can drive dormant expiry with a fake clock. */
 	now?: () => number;
 	/** Warkworth-46 PR-4 (E14): where `load()` reports a record it cleaned (one `load-cleanup` /
-	 * `cleaned` line, counts and path only). Optional; a sink that throws never stops the load. */
+	 * `cleaned` line, counts and path only), and where every removal of stored folds is reported.
+	 * Optional; a sink that throws never stops the load or the removal. */
 	diagnosticLog?: DiagnosticSink;
 }
 
@@ -234,6 +240,18 @@ export function sanitizeStoreData(raw: unknown): StoreData {
 	return embeds.length > 0 ? { version: STORE_VERSION, files, embeds } : { version: STORE_VERSION, files };
 }
 
+/** Fold and dormant counts of `records`, summed per host as `hostOf` names it. */
+function countsByHost(records: readonly EmbedFoldRecord[], hostOf: (host: string) => string): Map<string, RecordCounts> {
+	const totals = new Map<string, RecordCounts>();
+	for (const record of records) {
+		const host = hostOf(record.host);
+		const sum = totals.get(host) ?? recordCounts(undefined);
+		const counts = recordCounts(record);
+		totals.set(host, { folds: sum.folds + counts.folds, dormant: sum.dormant + counts.dormant });
+	}
+	return totals;
+}
+
 /** Normalizes line endings so the same text hashes the same regardless of CRLF vs LF, then runs
  * a small, fast, non-cryptographic 64-bit mix (cyrb53-style). This is a content-change detector,
  * not a security primitive — collision resistance against an adversary is not a requirement. */
@@ -252,6 +270,8 @@ export function hashText(text: string): string {
 }
 
 export class FoldStore {
+	private readonly removed = new Map<string, number>();
+	private allRemoved = 0;
 	private files = new Map<string, FileFoldRecord>();
 	/** Embed records by `embedMapKey(identity)`. Untouched by `handleRename`, `handleDelete` and
 	 * `pruneOrphans`: those treat keys as file paths. The embed twins (`handleEmbedRename`,
@@ -492,6 +512,7 @@ export class FoldStore {
 	 * immediate flush. Nothing found means nothing written. */
 	forgetNote(path: string): { note: boolean; embeds: number } {
 		const note = this.files.delete(path);
+		if (note) this.noteRemoved(path);
 		const embeds = this.removeEmbedsForHost(path);
 		if (note || embeds > 0) {
 			this.dirty = true;
@@ -511,6 +532,16 @@ export class FoldStore {
 		return removed;
 	}
 
+	/** How often `path`'s record has been forgotten, deleted or moved. A restore pass that began
+	 * under another count must not write `path` again, even if a new record is there by then. */
+	removals(path: string): number {
+		return this.allRemoved + (this.removed.get(path) ?? 0);
+	}
+
+	private noteRemoved(path: string): void {
+		this.removed.set(path, (this.removed.get(path) ?? 0) + 1);
+	}
+
 	/** Replaces the whole record for `path`. Schedules a debounced flush (E9/E12) — this is the
 	 * hot path for ordinary fold recording in a later PR, so it never writes synchronously.
 	 *
@@ -528,6 +559,7 @@ export class FoldStore {
 	 * at once — a user-triggered forget should never be lost to a later kill. */
 	forget(path: string): boolean {
 		if (!this.files.delete(path)) return false;
+		this.noteRemoved(path);
 		this.dirty = true;
 		this.flushAndLog();
 		return true;
@@ -542,6 +574,7 @@ export class FoldStore {
 		const count = this.files.size;
 		if (count === 0 && this.embeds.size === 0) return 0;
 		this.files.clear();
+		this.allRemoved++;
 		this.embeds.clear();
 		this.embedsRevision++;
 		this.dirty = true;
@@ -557,7 +590,8 @@ export class FoldStore {
 	 * here, after the in-memory map has already been re-keyed, means even a *stale* pending
 	 * timer firing afterwards reads the already-renamed map, not the old key). Returns whether
 	 * anything was actually found under `oldPath`; a miss is a no-op that never reaches
-	 * `saveData`. */
+	 * `saveData`. A record already at a destination is overwritten; if it held folds, that is
+	 * logged under the destination path (its counts before, the incoming record's after). */
 	handleRename(oldPath: string, newPath: string): boolean {
 		if (oldPath === newPath) return false;
 		const before = Object.fromEntries(this.files);
@@ -567,6 +601,16 @@ export class FoldStore {
 		this.files = new Map(Object.entries(after));
 		this.dirty = true;
 		this.flushAndLog();
+		const moved = (path: string): boolean => path === oldPath || path.startsWith(prefix);
+		for (const [source, incoming] of Object.entries(before)) {
+			if (!moved(source)) continue;
+			const destination = `${newPath}${source.slice(oldPath.length)}`;
+			this.noteRemoved(source);
+			this.noteRemoved(destination);
+			const lost = before[destination];
+			if (lost === undefined || moved(destination) || lost.folds.length === 0) continue;
+			this.logRemoved("vault", destination, recordCounts(lost), recordCounts(incoming));
+		}
 		return true;
 	}
 
@@ -579,8 +623,10 @@ export class FoldStore {
 		if (!(path in before) && !Object.keys(before).some((p) => p.startsWith(prefix))) return false;
 		const after = deleteFiles(before, path);
 		this.files = new Map(Object.entries(after));
+		for (const gone of Object.keys(before)) if (!(gone in after)) this.noteRemoved(gone);
 		this.dirty = true;
 		this.flushAndLog();
+		this.logDroppedNotes("vault", before, after);
 		return true;
 	}
 
@@ -599,7 +645,21 @@ export class FoldStore {
 		this.files = new Map(Object.entries(after));
 		this.dirty = true;
 		this.flushAndLog();
+		this.logDroppedNotes("load-cleanup", before, after);
 		return removed;
+	}
+
+	/** One `removed` line for each note that is in `before`, not in `after`, and had folds. */
+	private logDroppedNotes(pass: "vault" | "load-cleanup", before: Record<string, FileFoldRecord>, after: Record<string, FileFoldRecord>): void {
+		for (const [path, record] of Object.entries(before)) {
+			if (path in after || record.folds.length === 0) continue;
+			this.logRemoved(pass, path, recordCounts(record), recordCounts(undefined));
+		}
+	}
+
+	/** A removal has no editor and reads no disk, so both lengths are -1. */
+	private logRemoved(pass: DiagnosticPass, path: string, before: RecordCounts, after: RecordCounts): void {
+		reportDiagnostic(this.diagnosticLog, diagnosticEntry({ path, pass, outcome: "removed", editorLen: -1, before, after }));
 	}
 
 	/**
@@ -612,7 +672,7 @@ export class FoldStore {
 	 * old key. Returns whether any record was found; a miss is a no-op that never reaches `saveData`.
 	 */
 	handleEmbedRename(oldPath: string, newPath: string): boolean {
-		return this.replaceEmbeds(renameEmbeds(this.embedRecords(), oldPath, newPath));
+		return this.replaceEmbeds(renameEmbeds(this.embedRecords(), oldPath, newPath), (host) => remapPath(host, oldPath, newPath));
 	}
 
 	/** PR-8 (G11): the embed twin of `handleDelete`. Removes every embed record whose host or target
@@ -646,14 +706,21 @@ export class FoldStore {
 	}
 
 	/** Swaps the embeds map for `after` and flushes at once, but only when it differs from what the
-	 * map holds (a record changed, or one was dropped by replacement or removal). Returns whether it did. */
-	private replaceEmbeds(after: readonly EmbedFoldRecord[]): boolean {
+	 * map holds (a record changed, or one was dropped by replacement or removal). Returns whether it
+	 * did. Logs one `embed` / `removed` line for each host left with fewer folds, counted over all
+	 * its records; `hostAfter` says where a host's records live once swapped (a rename moves them). */
+	private replaceEmbeds(after: readonly EmbedFoldRecord[], hostAfter: (host: string) => string = (host) => host): boolean {
 		const before = this.embedRecords();
 		if (after.length === before.length && after.every((record, i) => record === before[i])) return false;
 		this.embeds = new Map(after.map((record) => [embedMapKey(record), record]));
 		this.embedsRevision++;
 		this.dirty = true;
 		this.flushAndLog();
+		const has = countsByHost(after, (host) => host);
+		for (const [host, had] of countsByHost(before, hostAfter)) {
+			const left = has.get(host) ?? recordCounts(undefined);
+			if (left.folds < had.folds) this.logRemoved("embed", host, had, left);
+		}
 		return true;
 	}
 

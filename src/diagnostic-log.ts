@@ -1,8 +1,9 @@
 /**
  * The always-on diagnostic log (ticket warkworth-46, PR-1, GP6, F4): pure builders and the cap
  * rule for `diagnostic-log.jsonl`. One JSON line per restore pass that changes stored data (or,
- * for `restoreOnOpen`, per pass), so any recurrence of "folds randomly open" can be traced to the
- * exact pass that caused it. Nothing here touches the disk, the clock of its own or Obsidian:
+ * for `restoreOnOpen`, per pass), and one for each drop in stored folds made outside a pass (an
+ * unfold, a delete, a prune, a rename onto an existing record, the native-restore guard), so any
+ * recurrence of "folds randomly open" can be traced to what caused it. Nothing here touches the disk, the clock of its own or Obsidian:
  * `src/diagnostic-log-writer.ts` is the only file that writes.
  *
  * F4: a line carries paths, counts, lengths, a timestamp and two enum codes, and nothing else. It
@@ -10,13 +11,22 @@
  * the stored `folds`/`dormant` arrays are only ever counted (`recordCounts` reads `.length`), so
  * no note text, heading, anchor or fold text can reach a line. There is no setting to turn it off.
  *
- * `DiagnosticPass` and `DiagnosticOutcome` list every value the later PRs of this ticket will use
- * (the open-path wait, the settled/native-guard/baseline passes, the load-time duplicate
- * cleanup); a value outside the lists is a compile error and is also refused at run time.
+ * `DiagnosticPass` and `DiagnosticOutcome` list every value a line can carry; a value outside the
+ * lists is a compile error and is also refused at run time.
  */
 
-/** Which restore pass wrote the line. */
-export const DIAGNOSTIC_PASSES = ["open", "settled", "baseline", "native-guard", "embed", "load-cleanup"] as const;
+/** Which restore pass or event wrote the line. */
+export const DIAGNOSTIC_PASSES = [
+	"open",
+	"settled",
+	"baseline",
+	"native-guard",
+	"embed",
+	"load-cleanup",
+	"recorded",
+	"mode-switch",
+	"vault",
+] as const;
 export type DiagnosticPass = (typeof DIAGNOSTIC_PASSES)[number];
 
 /** What the pass did. */
@@ -28,6 +38,8 @@ export const DIAGNOSTIC_OUTCOMES = [
 	"gave-up",
 	"read-failed",
 	"cleaned",
+	"unfolded",
+	"removed",
 ] as const;
 export type DiagnosticOutcome = (typeof DIAGNOSTIC_OUTCOMES)[number];
 
@@ -46,10 +58,11 @@ export const DIAGNOSTIC_LOG_FIELDS = [
 ] as const;
 
 /** The log never holds more than this many lines; the oldest are dropped first (F4, E16). */
-export const DIAGNOSTIC_LOG_MAX_LINES = 1000;
+export const DIAGNOSTIC_LOG_MAX_LINES = 3000;
 
-/** What a pass reports. Only typed numeric, path and enum fields: there is deliberately nowhere
- * to put text. `diskLen` is -1 when the pass made no disk read. */
+/** What a line reports. Only typed numeric, path and enum fields: there is deliberately nowhere
+ * to put text. `editorLen` is -1 when there is no editor (0 is an empty one); `diskLen` is -1
+ * when the disk was not read. */
 export interface DiagnosticEntry {
 	path: string;
 	pass: DiagnosticPass;

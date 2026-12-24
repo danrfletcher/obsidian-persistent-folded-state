@@ -52,20 +52,29 @@ export function parseDormantAnchor(value: unknown): DormantAnchor | null {
 	return { ...anchor, dormantSince };
 }
 
-/** G6 (first transition to dormant): appends `anchor` to `dormant` with `dormantSince: now`,
- * unless an anchor with the same structural identity (`anchorKey`) is already dormant — in
- * which case this is a no-op, so a repeated "no match" for the same anchor across several
- * reloads never resets its own clock ("the clock does not restart"). Never mutates `dormant`;
+/** G6 (first transition to dormant): appends `anchors` (one, or all of a pass's misses at once)
+ * to `dormant` with `dormantSince: now`, leaving out any whose structural identity (`anchorKey`)
+ * is already dormant — for that one this is a no-op, so a repeated "no match" for the same anchor across several
+ * reloads never resets its own clock ("the clock does not restart"). The keys already dormant
+ * are worked out once per call, so pass a pass's misses together. Never mutates `dormant`;
  * always returns a new array. */
-export function addDormant(dormant: readonly StoredAnchor[], anchor: Anchor, now: number): StoredAnchor[] {
-	const key = anchorKey(anchor);
-	const alreadyDormant = dormant.some((raw) => {
+export function addDormant(dormant: readonly StoredAnchor[], anchors: Anchor | readonly Anchor[], now: number): StoredAnchor[] {
+	const result = [...dormant];
+	const misses = "kind" in anchors ? [anchors] : anchors;
+	if (misses.length === 0) return result;
+	const keys = new Set<string>();
+	for (const raw of dormant) {
 		const parsed = parseAnchor(raw);
-		return parsed !== null && anchorKey(parsed) === key;
-	});
-	if (alreadyDormant) return [...dormant];
-	const entry: DormantAnchor = { ...anchor, dormantSince: now };
-	return [...dormant, entry as unknown as StoredAnchor];
+		if (parsed !== null) keys.add(anchorKey(parsed));
+	}
+	for (const anchor of misses) {
+		const key = anchorKey(anchor);
+		if (keys.has(key)) continue;
+		keys.add(key);
+		const entry: DormantAnchor = { ...anchor, dormantSince: now };
+		result.push(entry as unknown as StoredAnchor);
+	}
+	return result;
 }
 
 /** G6/E8: `dormant`, with every entry that's either malformed (not a well-formed `Anchor` with a

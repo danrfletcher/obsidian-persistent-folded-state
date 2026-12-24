@@ -174,7 +174,7 @@ describe("Scope resolution edge cases: an ambiguous ancestor still falls back co
 		const candidates = anchorsFrom(after);
 		const target = indexOfAnchor(candidates, (a) => a.text === "shared leaf text");
 
-		const results = await matchAnchors([stored], candidates);
+		const results = await matchAnchors([stored], candidates, { skipUnreachable: false });
 		expect(results[0]).toEqual({ tier: "exact", target });
 
 		vi.restoreAllMocks();

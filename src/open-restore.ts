@@ -17,9 +17,11 @@
  * a different file — either way, the entry the store already has for `path` (as opposed to no
  * entry at all, which stays `src/editor-watcher.ts`'s E5/G15 job) is what's being reconciled.
  *
- * G8 (content-hash comparison on open): `needsRematchOnOpen` (src/vault-lifecycle.ts) is the
- * whole decision. Hash unchanged — the text as opened is byte-identical (modulo line-ending
- * normalisation — see `hashText`) to what was last stored — and `applyStoredFoldsVerbatim` runs:
+ * G8 (content-hash comparison on open): `needsRematchOnOpen` (src/vault-lifecycle.ts) says whether
+ * the text changed. Hash unchanged — the text as opened is byte-identical (modulo line-ending
+ * normalisation — see `hashText`) to what was last stored — and every stored key names a block
+ * (`everyKeyNamesABlock`; a record stored under an older identity may not), and
+ * `applyStoredFoldsVerbatim` runs:
  * no matcher call at all, just the stored anchors looked up by exact `anchorKey` against fresh
  * candidates built from this same (unchanged) text, folding (idempotently) whichever aren't
  * already live. Obsidian's own native per-session fold restore is never touched in this branch —
@@ -29,35 +31,25 @@
  * even if the first pane's own `restoreOnOpen` call (same path, same content, both unchanged)
  * already finished first.
  *
- * Hash changed — re-match and re-apply through the same pattern PR-5's own
- * `restoreSettledChange` already established (one shared `matchAnchors` call covering the active
- * *and* still-fresh dormant anchors together, R1's "never-break rule 4" candidate-claiming,
- * `planRestore` for the idempotent/G13-cursor decision, bookkeeping applied as a delta against a
- * fresh store read so a fold or unfold made while this ran is never clobbered — E3). This file
- * does not call `restoreSettledChange` itself (PR-5's own signature/behaviour for the
- * live-transaction case is out of scope for this PR and stays untouched) — it duplicates just
- * that pattern, against the CM6 state a freshly-constructed `EditorView` already has rather than
- * a transaction's settled text.
+ * Hash changed, or a stored key names no block — re-match and re-apply in the two stages this
+ * pass shares with PR-5's `restoreSettledChange` (src/fold-restorer.ts): `matchStored` on the text
+ * the pass started with, then `finishPass`, which moves the matches through what was typed
+ * meanwhile, applies the user's own folds and unfolds made meanwhile and writes the record once.
+ * A pass that goes out of date while it matches writes and folds nothing.
  *
- * E4 (replacing, not just adding to, native restore): the one thing this file's hash-changed
- * branch does that `restoreSettledChange` never needs to is explicitly *unfold* something.
- * `liveFoldedLineRanges` is read once, synchronously, before anything else, to capture whatever
- * Obsidian's own native restore has applied to this fresh pane *so far* (T13 — real Obsidian can
- * reapply a line range as a side effect of reloading an externally-changed file, before this
- * plugin ever runs). Every range the shared match actually decided on (tier !== "none", active
- * or dormant alike, deferred-for-G13 ones included — those are still "matched", simply not
- * dispatched yet) is collected into one `matched` list and handed to `reconcileNativeRestore`
- * (src/vault-lifecycle.ts) alongside the native list: anything native that isn't in `matched` at
- * all is a stale offset (equal line count, changed content is exactly what gives native restore
- * no way to tell it's folding the wrong thing) and is unfolded outright, tagged with the same
- * `OWN_FOLD_ANNOTATION` as every other effect this plugin ever dispatches (so it is never
- * mistaken for a fresh user unfold and fed back into the map). T1: that one synchronous capture
- * is not reliably the end of native restore's own story for this pane — see
- * `scheduleNativeRestoreGuard`'s own comment, further down this file, for the late-arrival case
- * and the short guard window that re-corrects it. R8: that guard does *not* get handed this same
- * `matched` list to decide what to (re)fold on its later checks — only what it must never
- * unfold. What it (re)folds is the narrower `plan.toFold`/`dormantPlan.toFold` set below, the
- * only ranges the initial pass actually decided to fold.
+ * E4 (replacing, not just adding to, native restore): the one thing this file's re-match
+ * branch does that `restoreSettledChange` never needs to is explicitly *unfold* something
+ * (T13 — real Obsidian can reapply a line range as a side effect of reloading an externally-changed
+ * file, before this plugin runs). When the match is done, every fold on screen that neither a
+ * matched block (deferred-for-G13 ones included) nor a stored fold claims is a stale offset
+ * (`reconcileNativeRestore`, src/vault-lifecycle.ts) and is unfolded, tagged `OWN_FOLD_ANNOTATION`.
+ * T1: native restore can still land later — see `scheduleNativeRestoreGuard`, further down. R8:
+ * the guard is given what must never be unfolded apart from what it may (re)fold, which is only
+ * what this pass folded. A fold the user made during the pass is stored, so it is protected.
+ *
+ * A block opened to show a find match, a search result or a link's target is listed for its pane
+ * (src/highlight-unfold.ts). Neither branch nor any guard check folds it, so it stays open until
+ * the pane shows another note or the user folds it.
  *
  * G13 on open: `cursorLineOf` is still read and passed through to `planRestore`, so a block the
  * cursor already sits inside (Obsidian restores cursor position too) is deferred rather than
@@ -70,34 +62,33 @@
  * listed deliverables are the hash comparison, the re-match/re-apply and the native-restore
  * replacement, not wiring a second pane into the live deferred-recheck queue.
  */
-import { foldEffect, unfoldEffect } from "@codemirror/language";
+import { diffChange, type NoteTrack } from "./note-track";
+import { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { anchorKey, buildAnchors, parseAnchor, type Anchor, type AnchoredBlock, type LineRange } from "./anchors";
+import { anchorKey, buildAnchors, parseAnchor, type AnchoredBlock, type LineRange } from "./anchors";
 import { liveFoldedLineRanges } from "./live-folds";
-import { matchAnchors, type MatcherOptions, type MatchResult } from "./matcher";
-import { planRestore } from "./restore-plan";
-import { OWN_FOLD_ANNOTATION } from "./fold-recorder";
+import { highlightedLines } from "./highlight-unfold";
+import type { MatcherOptions } from "./matcher";
 import { hashText, type FoldStore } from "./fold-store";
-import { liveAnchorKeySet, refreshMatchedFolds } from "./fold-restorer";
-import { needsRematchOnOpen, reconcileNativeRestore } from "./vault-lifecycle";
-import {
-	addDormant,
-	dropDormantClaimedByActive,
-	freshDormantAnchors,
-	splitDormantResults,
-	survivorsStillDormant,
-} from "./dormant";
-import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink } from "./diagnostic-log";
+import { checkPassCurrent, cursorLineOf, dispatchFolds, finishPass, matchStored, PassStopped, startPass, stopPass } from "./fold-restorer";
+import { needsRematchOnOpen } from "./vault-lifecycle";
+import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticSink, type RecordCounts } from "./diagnostic-log";
 import { normaliseLineEndings } from "./load-wait";
 import type { StoredAnchor } from "./types";
 
 export interface OpenRestoreDeps {
+	/** Set once the plugin has unloaded: the pass and its guard checks then do nothing. */
+	disposed?: { current: boolean };
+	/** The note `view` shows now, so a pass stops when the pane has moved on. */
+	getActivePath?: (view: EditorView) => string | null;
+	/** Typed edits still to be applied to the stored keys; applied before the pass reads them. */
+	noteTrack?: NoteTrack;
 	store: FoldStore;
 	/** Same as `src/fold-restorer.ts`'s own `RestoreRunDeps.matcherOptions` — passed through to
-	 * `matchAnchors` verbatim except for `yieldToHost`, which this file always supplies for real
+	 * `matchAnchors` verbatim except for `yieldForWork`, which this file always supplies for real
 	 * unless a caller overrides it. */
 	matcherOptions?: MatcherOptions;
-	/** The window whose `setTimeout` backs the default `yieldToHost`. Defaults to the real
+	/** The window whose `setTimeout` backs the default `yieldForWork`. Defaults to the real
 	 * `window`. */
 	window?: Window;
 	/** Clock used for `dormantSince`/age checks. Defaults to `Date.now`. */
@@ -145,118 +136,72 @@ function sameRange(a: LineRange, b: LineRange): boolean {
 	return a.startLine === b.startLine && a.endLine === b.endLine;
 }
 
-function cursorLineOf(view: EditorView): number | null {
-	const pos = view.state.selection.main.head;
-	if (pos < 0 || pos > view.state.doc.length) return null;
-	return view.state.doc.lineAt(pos).number;
-}
-
-function defaultYieldToHost(win: Window): () => Promise<void> {
-	return () => new Promise((resolve) => win.setTimeout(resolve, 0));
-}
-
-function foldEffectFor(view: EditorView, range: LineRange): ReturnType<typeof foldEffect.of> | null {
-	if (!isFoldable(range)) return null;
-	if (range.endLine > view.state.doc.lines) return null;
-	const from = view.state.doc.line(range.startLine).to;
-	const to = view.state.doc.line(range.endLine).to;
-	if (from >= to) return null;
-	return foldEffect.of({ from, to });
-}
-
-function unfoldEffectFor(view: EditorView, range: LineRange): ReturnType<typeof unfoldEffect.of> | null {
-	if (!isFoldable(range)) return null;
-	if (range.endLine > view.state.doc.lines) return null;
-	const from = view.state.doc.line(range.startLine).to;
-	const to = view.state.doc.line(range.endLine).to;
-	if (from >= to) return null;
-	return unfoldEffect.of({ from, to });
-}
-
-function dispatchFoldAndUnfold(view: EditorView, toFold: readonly LineRange[], toUnfold: readonly LineRange[]): void {
-	const effects = [
-		...toFold.map((range) => foldEffectFor(view, range)),
-		...toUnfold.map((range) => unfoldEffectFor(view, range)),
-	].filter((effect): effect is NonNullable<typeof effect> => effect !== null);
-	if (effects.length === 0) return;
-	view.dispatch({ effects, annotations: OWN_FOLD_ANNOTATION.of(true) });
-}
-
-/** T1: real Obsidian has been observed applying its own native per-session fold restore for a
- * freshly (re)opened leaf *after* this file's own `restoreOnOpen` already ran and dispatched its
- * E4 correction below — specifically for the equal-line-count/reordered-heading shape (a stale
- * offset that used to be valid now lands on a different, still-foldable block, rather than on
- * non-foldable text the way GP4's own fixture happens to). `restoreOnOpen`'s one synchronous
- * `liveFoldedLineRanges` capture, and the one `reconcileNativeRestore`/dispatch pair that follows
- * it, both assumed native restore had already finished by then; sometimes it hasn't, and the
- * late arrival (whether it shows up as its own extra transaction or as Obsidian swapping the
- * view's whole state) wins, clobbering the correction. This re-runs the same reconciliation at a
- * couple of short delays afterwards so a late arrival still gets corrected instead of silently
- * standing. Each check is independent and a no-op (dispatches nothing, touches the store not at
- * all) once the live state already agrees with the matched set — the ordinary, already-
- * synchronous case this guards against never fires a second dispatch. Bails out (without
- * touching the view or the store) once the pane has gone away or moved on to different text, so
- * a guard scheduled for one open can never act against a later one in the same pane.
+/** T1: real Obsidian applies its own per-session fold restore to a freshly (re)opened leaf, and it
+ * can land *after* `restoreOnOpen` has already dispatched its E4 correction, so a stale offset
+ * (most visibly with reordered headings) wins. The native-restore guard re-runs the reconciliation
+ * at the delays below to undo that. A check that finds the live folds already right dispatches and
+ * writes nothing.
  *
- * T8: against a real Obsidian relaunch (not just a same-session reopen), these two fixed delays
- * were observed never correcting anything at all — not because the reconciliation itself is
- * wrong, but because both checks can run, find nothing stale yet (native restore hasn't landed),
- * and nothing ever checks again afterwards. There is no single delay that is long enough for
- * every machine and every startup — a deferred leaf's real editor can resolve an unpredictable
- * amount of time into a slow relaunch. Rather than guess a third, longer number, the
- * `onLayoutReady` check added below `scheduleNativeRestoreGuard` ties the backstop check to an
- * actual Obsidian-reported event (the same one `main.ts`'s own orphan-prune already waits on)
- * instead of a guess, and `resolveView` re-resolves the live `EditorView` fresh at every check
- * rather than trusting the one reference captured at file-open time, in case that's what was
- * silently going stale and bailing out the old checks for good.
+ * T8: fixed delays alone were seen to miss a slow relaunch, so there is also one check tied to
+ * Obsidian's `onLayoutReady`, and every check re-resolves the live `EditorView` (`resolveView`).
  *
- * R8: the first shape of this guard re-ran `reconcileNativeRestore(nativeFolded, matchedRanges)`
- * on every check and dispatched its `toFold` — but `matchedRanges` is everything the match
- * decided on, deliberately including G13-deferred blocks and dormant matches `planRestore` chose
- * not to act on. Folding those around the cursor (breaking G13/F5) the moment `onLayoutReady`
- * fires synchronously (the normal case for any open after startup) was a straight regression, not
- * a timing edge case. The guard now takes two separate inputs instead of one: `foldTargets` is
- * exactly what the initial pass already decided to fold (`plan.toFold`/`dormantPlan.toFold`,
- * never a deferred or merely-matched range) — the only thing any check ever (re)folds, and only
- * once it re-checks the live cursor line still isn't inside it. `protectedRanges` is the original
- * `matchedRanges` — used only to decide what must never be unfolded, never to decide what to
- * fold.
- *
- * T19/T20/T22 (R9's own issue, now a blocking test finding rather than a deferred one): R8's own
- * guard decided the unfold side at most once per open — the first check that found the pane live
- * — because CM6 gives no way to tell a late, untagged native-restore transaction apart from the
- * user folding some unrelated block the plugin never matched. Against a real relaunch, that one
- * chance is spent far too early: the `onLayoutReady` check fires synchronously, immediately,
- * whenever layout is already ready by the time `restoreOnOpen` runs (the ordinary case for any
- * open well after startup), and the fixed 50/300ms delays are both well inside the multi-second
- * range a real native restore has been observed arriving in. Once that one early check finds
- * nothing stale yet, the guard never looked again — so a native restore racing in seconds later
- * stood uncorrected, and worse, it had also been seen *replacing* the plugin's own already-live
- * target fold outright (unfolding it) while folding some unrelated line instead, which the old
- * per-check "was live, now isn't -> the user undid it" bookkeeping then locked in as a deliberate
- * user unfold, so the target was never refolded either.
- *
- * The fix keeps the simple one-shot decision exactly as before (still the only thing that acts
- * on the *first* check, so an isolated, genuine user fold of something the plugin never matched
- * — nothing else about the live state changing at the same time — is still left alone forever
- * after, same as R8 established) but adds a second, independent correction that can fire on any
- * later check, gated on a narrower, two-part signal a lone user action can't produce: one of
- * `foldTargets` that was live goes missing *in the very same check a brand-new, unprotected fold
- * appears*. A user unfolding their own already-applied target never coincides with some other,
- * previously-dormant line spontaneously folding itself — that combination only happens when
- * something (native restore) replaced the pane's whole fold state out from under this guard.
- * When that correlation fires, the missing target is refolded (never marked "the user undid it")
- * and the newly-appeared unprotected fold is unfolded, however many checks after the first one
- * this takes. `NATIVE_RESTORE_GUARD_DELAYS_MS` is widened well past the two fixed delays so a
- * real, slow relaunch gets enough chances to be caught; `OpenRestoreDeps.guardDelaysMs` lets
- * tests shrink that schedule to run fast without waiting out the real one.
- *
- * Residual, accepted gap (unchanged from R9, still deferred): a native restore that purely
- * *adds* a stale fold without ever disturbing one of this guard's own targets (R9's case (c)) is
- * still only caught by the simple one-shot's first check, same as before T19's fix — there is no
- * available signal to tell that apart from a user folding some new, previously-untouched block in
- * isolation, and guessing wrong there would reintroduce R8's own regression. */
+ * The guard is for Obsidian's folds only, and ends at the user's first fold or unfold in the pane
+ * (`endNativeRestoreGuard`). src/editor-watcher.ts tells the two apart by the task they arrive in:
+ * untagged fold effects are Obsidian's when they come in the same task as a new editor state, or
+ * when a fold follows an unfold-all in one task; anything else is the user's. A new editor state
+ * restarts the pane's guard (`restartNativeRestoreGuard`). Known limits: a lone native fold in its
+ * own task counts as the user's, and a new state given after the user acted, with no new open pass,
+ * restarts the guard. */
 const NATIVE_RESTORE_GUARD_DELAYS_MS: readonly number[] = [50, 300, 1000, 2500, 5000, 8000, 12000, 16000];
+
+/** Orders the user's actions against the starts and restarts of guards. */
+let sequence = 0;
+/** When the user last folded or unfolded in each pane. */
+const actedAt = new WeakMap<EditorView, number>();
+/** When each pane last got a new editor state. */
+const renewedAt = new WeakMap<EditorView, number>();
+
+interface PaneGuard {
+	readonly path: string;
+	/** True once the user has folded or unfolded in the pane since this guard (re)started, or
+	 * had done so before a restart. */
+	userEnded(): boolean;
+	/** The pane has a new editor state: run the schedule again from now. */
+	restart(): void;
+	/** Obsidian has restored folds in the pane: the next check unfolds the stale ones. */
+	sweep(): void;
+	/** A later open pass replaces a guard the user ended: no restart may revive it. */
+	retire(): void;
+}
+
+/** The newest guard of each pane. */
+const paneGuards = new WeakMap<EditorView, PaneGuard>();
+
+/** The user has folded or unfolded in `view`: no later check of a guard that started in it, or
+ * that resolves to it, does anything, including the guard of an open pass still matching. A guard
+ * started afterwards is not affected. */
+export function endNativeRestoreGuard(view: EditorView): void {
+	actedAt.set(view, ++sequence);
+}
+
+/** `view` has a new editor state showing `path`: restarts that note's guard in the pane. A guard
+ * for another note is no longer the pane's. */
+export function restartNativeRestoreGuard(view: EditorView, path: string | null): void {
+	renewedAt.set(view, ++sequence);
+	dropNativeRestoreGuard(view, path);
+	paneGuards.get(view)?.restart();
+}
+
+/** `view` now shows `path`: a guard for another note is no longer restarted here. */
+export function dropNativeRestoreGuard(view: EditorView, path: string | null): void {
+	const guard = paneGuards.get(view);
+	if (guard && guard.path !== path) paneGuards.delete(view);
+}
+
+/** Obsidian has replaced the folds of `view` without a new editor state. */
+export function noteNativeRestore(view: EditorView): void {
+	paneGuards.get(view)?.sweep();
+}
 
 /** T1: the one concrete side effect a late, untagged native-restore transaction has been
  * observed causing live — `src/fold-recorder.ts`'s own `recordFoldEffects` runs on every
@@ -298,10 +243,10 @@ function cleanupSpuriousNativeFolds(
 /** Warkworth-46 PR-3 (T1): puts back the stored anchor of a block this guard has just refolded
  * because native restore had unfolded it. `src/fold-recorder.ts` records every untagged unfold as
  * the user's own, so when native restore unfolds a block whose stored anchor is the block's
- * current one (which a re-match now guarantees), the anchor is removed from `folds`. The guard
- * is the one that knows that unfold was not the user's (a target it refolds is, by its own
- * rules, one the user did not undo), so it restores the entry. A target whose anchor is still
- * stored is left alone and nothing is written for it. */
+ * current one (which a re-match now guarantees), the anchor is removed from `folds`. A guard
+ * still running knows that unfold was not the user's (the user's would have ended it), so it
+ * restores the entry. A target whose anchor is still stored is left alone and nothing is written
+ * for it. */
 function restoreRefoldedAnchors(
 	store: FoldStore,
 	path: string,
@@ -335,38 +280,29 @@ function rangeKey(r: LineRange): string {
 	return `${r.startLine}:${r.endLine}`;
 }
 
-/** T1: schedules `NATIVE_RESTORE_GUARD_DELAYS_MS`'s own re-checks — see that constant's comment
- * for why this exists, and R8/T19 for why the fold and unfold decisions each take their own
- * input and run on their own schedule.
+/** T1: starts the native-restore guard for a pane, one check per delay (see
+ * `NATIVE_RESTORE_GUARD_DELAYS_MS`).
  *
- * `foldTargets` is exactly what the initial pass decided to fold (never a G13-deferred or
- * merely-matched range) — the only thing any check ever (re)folds, skipping any target whose
- * range currently contains the cursor and never re-folding a target that's gone missing in
- * isolation (treated as the user undoing it — see `nativeChurn` below for the one exception).
+ * `foldTargets` is what the open pass folded (never a G13-deferred or merely matched range), the
+ * only thing a check ever (re)folds, skipping one the cursor is inside and one a highlight has
+ * opened (src/highlight-unfold.ts).
  *
- * `protectedRanges` is every range the match actually decided on (active or dormant, deferred
- * included) — used only to decide what must never be unfolded.
+ * `protectedRanges` is every range the match decided on (deferred included) and is never unfolded;
+ * neither is `knownLiveAtOpen`, what was live right after the open pass's own dispatch.
  *
- * `knownLiveAtOpen` is every range that was already live right after the initial dispatch this
- * guard follows (native folds that dispatch didn't unfold, plus `foldTargets` itself).
+ * Any other live fold is stale. The first check unfolds those, as does the first after a restart
+ * or a restore (`noteNativeRestore`). A later check does so when a target is missing at the same
+ * time.
  *
- * The unfold side runs in two parts. The simple part acts once, on the first check that finds
- * the pane live and showing the expected text, correcting exactly the ranges that are live now
- * but were neither protected nor already known live at open — the ordinary, fast-arriving late
- * native restore T1/T8 exist for. T19/T20/T22: that one chance alone isn't enough against a real
- * relaunch, where native restore can race in seconds later, well past every check this guard's
- * fixed schedule used to have — so a second, narrower correction (`nativeChurn`, computed fresh
- * every check regardless of whether the simple part already ran) also fires whenever one of
- * `foldTargets` that was live goes missing *in the same check a brand-new unprotected fold shows
- * up* — the one combination CM6 gives this guard any way to tell apart from an isolated user
- * fold/unfold of something it never matched (see this function's own file comment for why that
- * correlation, and not a wider "keep checking forever" rule, is the signal used).
+ * `passStart` is the `sequence` value when the open pass began, so that an action of the user's
+ * made while it matched ends this guard too.
  *
- * Warkworth-46 PR-3: this is only ever started by `restoreOnOpen`, which the open pass runs after
- * the shared wait (src/load-wait.ts) has ended with the pane holding the note's real text, so
- * `delaysMs` is timed from the end of that wait, not from `file-open`. Every check then skips if the
- * pane it resolves to shows other text (`onTextMismatch` tells the caller, which logs it once). */
-function scheduleNativeRestoreGuard(
+ * Warkworth-46 PR-3: the open pass runs after the shared wait (src/load-wait.ts) has ended with
+ * the pane holding the note's real text, so `delaysMs` is timed from the end of that wait, not
+ * from `file-open`. Every check skips if the pane it resolves to shows other text
+ * (`onTextMismatch` tells the caller, which logs it once). `onStoreChange` hears of every check
+ * that puts stored folds back (`applied`) or deletes them (`cleaned`). */
+export function scheduleNativeRestoreGuard(
 	view: EditorView,
 	expectedText: string,
 	candidates: readonly AnchoredBlock[],
@@ -380,28 +316,39 @@ function scheduleNativeRestoreGuard(
 	onLayoutReady?: (cb: () => void) => void,
 	delaysMs: readonly number[] = NATIVE_RESTORE_GUARD_DELAYS_MS,
 	onTextMismatch?: (editorLen: number) => void,
+	onStoreChange?: (outcome: "applied" | "cleaned", editorLen: number, before: RecordCounts, after: RecordCounts) => void,
+	disposed?: { current: boolean },
+	passStart: number = ++sequence,
 ): void {
-	// Fold side: seeded with every target the preceding dispatch already left live on `view`
-	// itself (the usual case) — a target that later drops out of "live" after having been seen
-	// live is, in isolation, the user unfolding it, never refolded again once that's noticed
-	// (unless `nativeChurn` below says otherwise for that specific check).
+	let since = Math.max(passStart, renewedAt.get(view) ?? 0);
+	let targets = foldTargets;
+	let protect = protectedRanges;
+	const actedSince = (pane: EditorView): boolean => (actedAt.get(pane) ?? 0) > since;
+	let actedBeforeRestart = false;
+	let retired = false;
+	// Seeded with every target the preceding dispatch left live. One that later goes missing on its
+	// own, with no fold effect to end the guard (CM6 opens a fold the cursor enters), is left open.
 	const everLive = new Set<string>(foldTargets.map(rangeKey));
 	const reverted = new Set<string>();
-	// Simple unfold side: see this function's own doc comment for why this only ever decides once.
+	// The first check unfolds every stale fold; a later one only alongside a missing target.
 	let unfoldDecided = false;
-	// T8: the view a later check resolves to can be a wholly different EditorView instance
-	// than `view` (Obsidian replaced the pane). That replacement never received this guard's
-	// own initial dispatch, so nothing about it is "known live" or "already decided" yet —
-	// reset all of the above the first time a check sees a different view than the last one,
-	// so it's treated as a fresh pane to correct rather than one whose folds might have been
-	// user-undone.
+	// Set when Obsidian replaces the folds (`sweep`), until the next check.
+	let replaced = false;
+	/** Forgets what earlier checks saw: the pane's folds are no longer the ones they saw. */
+	const reset = (): void => {
+		everLive.clear();
+		reverted.clear();
+		unfoldDecided = false;
+	};
+	// T8: a later check can resolve to a different EditorView than `view` (Obsidian replaced the
+	// pane), which has had none of this guard's corrections yet.
 	let lastView: EditorView = view;
 
 	const check = (): void => {
-		// T8: re-resolve fresh every time rather than trusting the closed-over `view` — see
-		// this function's own file comment (T8) for why.
+		// T8: re-resolve fresh every time rather than trusting the closed-over `view`.
 		const live = resolveView?.(path) ?? view;
-		if (!live.dom.isConnected) return; // the pane was destroyed since this open
+		if (retired || disposed?.current || !live.dom.isConnected) return; // unloaded, or the pane destroyed
+		if (actedSince(view) || actedSince(live)) return; // the user's folds stand
 		// Warkworth-46 PR-3: compared after line-ending normalisation, the one rule every guarded
 		// pass uses (src/load-wait.ts). A pane showing other text (an edit, a different file, a
 		// half-loaded document) is skipped whole: nothing is folded or unfolded and `store.set`
@@ -413,9 +360,7 @@ function scheduleNativeRestoreGuard(
 		}
 		if (live !== lastView) {
 			lastView = live;
-			everLive.clear();
-			reverted.clear();
-			unfoldDecided = false;
+			reset();
 		}
 		const nativeFolded = liveFoldedLineRanges(live.state);
 		const cursorLine = cursorLineOf(live);
@@ -424,16 +369,14 @@ function scheduleNativeRestoreGuard(
 		// initial dispatch — the same "stale offset" `reconcileNativeRestore` would have flagged
 		// at open time, just discovered on a later check instead.
 		const staleNow = nativeFolded.filter(
-			(n) => !protectedRanges.some((p) => sameRange(p, n)) && !knownLiveAtOpen.some((k) => sameRange(k, n))
+			(n) => !protect.some((p) => sameRange(p, n)) && !knownLiveAtOpen.some((k) => sameRange(k, n))
 		);
-
-		// T19: a target that was live and has gone missing *at the same moment* a brand-new
-		// unprotected fold appears is native restore replacing the whole fold set wholesale, not
-		// a deliberate, isolated user unfold — a lone user action never coincides with some other,
-		// previously-untouched line spontaneously folding itself in the same check.
+		// T19: a target that was live and has gone missing *at the same moment* a stale fold
+		// appears is native restore replacing the folds (the user's own unfold would have ended
+		// the guard).
 		const nativeChurn =
 			staleNow.length > 0 &&
-			foldTargets.some((target) => {
+			targets.some((target) => {
 				const key = rangeKey(target);
 				if (reverted.has(key) || !everLive.has(key)) return false;
 				const stillLive = nativeFolded.some((n) => sameRange(n, target));
@@ -441,80 +384,112 @@ function scheduleNativeRestoreGuard(
 				return !stillLive && !cursorInside;
 			});
 
-		for (const target of foldTargets) {
+		for (const target of targets) {
 			const key = rangeKey(target);
 			if (reverted.has(key)) continue;
-			const isLive = nativeFolded.some((n) => sameRange(n, target));
-			if (isLive) everLive.add(key);
-			// R9: never mark a target reverted when the same check also shows a brand-new
-			// unprotected fold — that's nativeChurn's own job to refold, not a user undo.
-			else if (everLive.has(key) && !nativeChurn) reverted.add(key); // was live, now isn't — the user undid it
+			if (nativeFolded.some((n) => sameRange(n, target))) everLive.add(key);
+			else if (everLive.has(key) && !nativeChurn) reverted.add(key); // opened without a fold effect
 		}
 
-		const toFold = foldTargets.filter((target) => {
-			const key = rangeKey(target);
-			if (reverted.has(key)) return false; // never refold what the user just unfolded
+		// A block a highlight opened stays open. It still counts as missing above, so a stale
+		// fold that appears with it is undone.
+		const opened = highlightedLines(live, candidates);
+		const toFold = targets.filter((target) => {
+			if (opened.has(target.startLine) || reverted.has(rangeKey(target))) return false;
 			if (nativeFolded.some((n) => sameRange(n, target))) return false; // already live
-			// G13 holds at check time too, not just at open time — re-read the live cursor.
-			if (cursorLine !== null && target.startLine <= cursorLine && cursorLine <= target.endLine) return false;
-			return true;
+			// G13 holds at check time too, not just at open time — the cursor is read fresh.
+			return !(cursorLine !== null && target.startLine <= cursorLine && cursorLine <= target.endLine);
 		});
+		const toUnfold = !unfoldDecided || nativeChurn ? staleNow : [];
+		unfoldDecided = true;
 
-		let toUnfold: LineRange[] = [];
-		if (!unfoldDecided) {
-			// The simple, one-shot decision — still exactly what T1/T8 need (a fast-arriving
-			// late native restore shows up at this, the very first live check) without
-			// re-litigating every later check's live state against an isolated user action.
-			unfoldDecided = true;
-			toUnfold = staleNow;
-		} else if (nativeChurn) {
-			// T19/T20/T22: even once the simple decision above already ran and found nothing
-			// (the common case when a real relaunch's native restore hasn't landed by the
-			// first check), a later check that catches the correlated "target missing + new
-			// stale fold" signal still corrects it, however many checks that takes.
-			toUnfold = staleNow;
-		}
-
-		dispatchFoldAndUnfold(live, toFold, toUnfold);
-		// T1: only on the churn correction, where a target that was live has just been unfolded
-		// by native restore and recorded as a user unfold; an ordinary first-time fold of a
-		// target already has its anchor stored, so nothing is written for it.
-		if (nativeChurn) restoreRefoldedAnchors(store, path, candidates, toFold);
-		if (toUnfold.length > 0) cleanupSpuriousNativeFolds(store, path, candidates, toUnfold);
+		dispatchFolds(live, toFold, toUnfold);
+		// T1: native restore's unfold of a target was recorded as the user's; put its anchor
+		// back. That includes a target Obsidian unfolded and a highlight has opened since,
+		// which is not refolded. Nothing is written for a target whose anchor is still stored.
+		const unfolded = replaced ? targets.filter((target) => opened.has(target.startLine) && !reverted.has(rangeKey(target))) : [];
+		replaced = false;
+		const putBack = [...toFold, ...unfolded];
+		if (putBack.length > 0) reportCountChange("applied", liveText.length, () => restoreRefoldedAnchors(store, path, candidates, putBack));
+		if (toUnfold.length > 0) reportCountChange("cleaned", liveText.length, () => cleanupSpuriousNativeFolds(store, path, candidates, toUnfold));
 	};
-	for (const delay of delaysMs) {
-		win.setTimeout(check, delay);
-	}
+	// Runs one store correction and reports it only if it moved the stored fold count the way its
+	// outcome says: up for `applied`, down for `cleaned`.
+	const reportCountChange = (outcome: "applied" | "cleaned", editorLen: number, correct: () => void): void => {
+		const before = recordCounts(store.get(path));
+		correct();
+		const after = recordCounts(store.get(path));
+		if (outcome === "applied" ? after.folds > before.folds : after.folds < before.folds) onStoreChange?.(outcome, editorLen, before, after);
+	};
+	let timers: number[] = [];
+	const schedule = (): void => {
+		timers.forEach((timer) => win.clearTimeout(timer));
+		timers = delaysMs.map((delay) => win.setTimeout(check, delay));
+	};
+	paneGuards.set(view, {
+		path,
+		userEnded: () => actedBeforeRestart || actedSince(view),
+		sweep: () => {
+			reset();
+			replaced = true;
+		},
+		retire: () => {
+			retired = true;
+		},
+		restart: () => {
+			if (actedSince(view)) {
+				// This runs before the new state's folds could be recorded, so the store still says
+				// what the user left: fold no target he unfolded, unfold nothing he folded.
+				actedBeforeRestart = true;
+				const keys = new Set((store.get(path)?.folds ?? []).map((raw) => parseAnchor(raw)).map((a) => a && anchorKey(a)));
+				const stored = candidates.filter((c) => keys.has(anchorKey(c.anchor))).map((c) => c.range);
+				targets = targets.filter((t) => stored.some((s) => sameRange(s, t)));
+				protect = stored;
+			}
+			since = ++sequence;
+			reset();
+			schedule();
+		},
+	});
+	schedule();
 	// T8: one more check tied to Obsidian's own "layout (including every deferred leaf) is
-	// actually ready" event, rather than a third guessed delay — see this function's own file
-	// comment. Fires immediately if layout is already ready (redundant with, but no more
-	// costly than, the 300ms check above in that case).
+	// actually ready" event. Fires immediately if layout is already ready.
 	onLayoutReady?.(check);
 }
 
-/** G8 (hash unchanged): applies `folds` as stored, with no matching at all — content is
- * byte-identical to what was last stored, so every stored anchor's `anchorKey` necessarily maps
- * 1:1 onto a candidate built fresh from this same text. Only ever folds (idempotently); never
+/** True when the `anchorKey` of every well-formed stored fold is the key of one of `candidates`.
+ * An entry that is not a well-formed anchor names nothing either way and is not counted. */
+function everyKeyNamesABlock(folds: readonly StoredAnchor[], candidates: readonly AnchoredBlock[]): boolean {
+	const keys = new Set(candidates.map((c) => anchorKey(c.anchor)));
+	return folds.every((raw) => {
+		const anchor = parseAnchor(raw);
+		return anchor === null || keys.has(anchorKey(anchor));
+	});
+}
+
+/** G8 (hash unchanged, every stored key names a block): applies `folds` as stored, with no
+ * matching at all, by looking each up among `candidates`, the blocks of the pane's text. A block a
+ * highlight opened is left open. Only ever folds (idempotently); never
  * unfolds anything Obsidian's own native restore already applied (E4's "native restore is left
  * alone" for the unchanged case). */
-function applyStoredFoldsVerbatim(view: EditorView, folds: readonly StoredAnchor[]): void {
-	const candidates = buildAnchors(view.state.doc.toString());
+function applyStoredFoldsVerbatim(view: EditorView, folds: readonly StoredAnchor[], candidates: readonly AnchoredBlock[]): void {
 	const rangeByKey = new Map<string, LineRange>();
 	for (const candidate of candidates) {
 		if (isFoldable(candidate.range)) rangeByKey.set(anchorKey(candidate.anchor), candidate.range);
 	}
 
 	const nativeFolded = liveFoldedLineRanges(view.state);
+	const opened = highlightedLines(view, candidates);
 	const toFold: LineRange[] = [];
 	for (const raw of folds) {
 		const anchor = parseAnchor(raw);
 		if (!anchor) continue;
 		const range = rangeByKey.get(anchorKey(anchor));
-		if (!range) continue;
+		if (!range || opened.has(range.startLine)) continue;
 		if (nativeFolded.some((native) => sameRange(native, range))) continue; // already live
 		toFold.push(range);
 	}
-	dispatchFoldAndUnfold(view, toFold, []);
+	dispatchFolds(view, toFold, []);
 }
 
 /**
@@ -524,8 +499,17 @@ function applyStoredFoldsVerbatim(view: EditorView, folds: readonly StoredAnchor
  * discipline as every other async restore path in this plugin.
  */
 export async function restoreOnOpen(view: EditorView, path: string, text: string, deps: OpenRestoreDeps): Promise<void> {
+	if (deps.disposed?.current || (deps.getActivePath && deps.getActivePath(view) !== path)) return;
+	deps.noteTrack?.refresh(path);
 	const record = deps.store.get(path);
 	if (!record) return; // defensive: callers only invoke this when an entry already exists
+
+	const passStart = ++sequence;
+	const earlier = paneGuards.get(view);
+	if (earlier?.userEnded()) {
+		earlier.retire();
+		paneGuards.delete(view);
+	}
 
 	const currentHash = hashText(text);
 	// Warkworth-46 PR-1: the counts the log reports are read from the store before and after the
@@ -548,31 +532,31 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 			diagnosticEntry({ path, pass: "native-guard", outcome: "waiting", editorLen, diskLen: deps.diskLen, before: counts, after: counts }),
 		);
 	};
+	const logNativeGuardChange = (outcome: "applied" | "cleaned", editorLen: number, was: RecordCounts, now: RecordCounts): void =>
+		reportDiagnostic(
+			deps.diagnosticLog,
+			diagnosticEntry({ path, pass: "native-guard", outcome, editorLen, diskLen: deps.diskLen, before: was, after: now }),
+		);
 	if (!needsRematchOnOpen(record.contentHash, currentHash)) {
-		applyStoredFoldsVerbatim(view, record.folds);
-		logPass("applied");
-		return;
+		const unchanged = buildAnchors(view.state.doc.toString());
+		if (everyKeyNamesABlock(record.folds, unchanged)) {
+			applyStoredFoldsVerbatim(view, record.folds, unchanged);
+			logPass("applied");
+			return;
+		}
 	}
 
-	// G8 (hash differs): the file changed while it was closed. Captured before anything else
-	// touches the view — this reflects whatever Obsidian's own native restore has applied *so
-	// far*, not necessarily all of it (T1: scheduleNativeRestoreGuard re-checks this later).
-	const nativeFolded = liveFoldedLineRanges(view.state);
-
-	const storedAnchors: Anchor[] = [];
-	for (const raw of record.folds) {
-		const anchor = parseAnchor(raw);
-		if (anchor) storedAnchors.push(anchor);
-	}
-	if (storedAnchors.length === 0 && record.dormant.length === 0) {
+	// G8 (the hash differs, or a stored key names no block): the stored folds have to be matched
+	// again.
+	if (record.folds.every((raw) => parseAnchor(raw) === null) && record.dormant.length === 0) {
 		// Nothing stored at all to re-match — still reconcile against native restore: an empty
 		// matched set unfolds every native fold outright (E4).
-		dispatchFoldAndUnfold(view, [], nativeFolded);
+		dispatchFolds(view, [], liveFoldedLineRanges(view.state));
 		deps.store.set(path, { contentHash: currentHash, folds: [], dormant: [] });
 		// T1: native restore for this pane can still land after this handler already
 		// returned — see scheduleNativeRestoreGuard's own comment. Nothing is matched or
 		// folded here, and nothing was left live by the dispatch above (R8: foldTargets,
-		// protectedRanges and knownLiveAtOpen are all empty), so the guard's one-shot unfold
+		// protectedRanges and knownLiveAtOpen are all empty), so the guard's first
 		// check corrects anything native that shows up late.
 		scheduleNativeRestoreGuard(
 			view,
@@ -588,90 +572,43 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 			deps.onLayoutReady,
 			deps.guardDelaysMs,
 			logNativeGuardSkip,
+			logNativeGuardChange,
+			deps.disposed,
+			passStart,
 		);
 		logPass("rematched");
 		return;
 	}
 
-	const candidates = buildAnchors(text);
-	const candidateAnchors = candidates.map((c) => c.anchor);
 	const win = deps.window ?? window;
-	const matcherOptions: MatcherOptions = { yieldToHost: defaultYieldToHost(win), ...deps.matcherOptions };
-
-	// Same pattern as src/fold-restorer.ts's restoreSettledChange: active and still-fresh
-	// dormant anchors share one matchAnchors call so a dormant retry can never claim a
-	// candidate the active pass already took this round.
-	const now = deps.now?.() ?? Date.now();
-	const dormantSurvivors = freshDormantAnchors(record.dormant, now);
-	const combinedStored = [...storedAnchors, ...dormantSurvivors.map((s) => s.anchor)];
-	const combinedMatches: MatchResult[] =
-		combinedStored.length > 0 ? await matchAnchors(combinedStored, candidateAnchors, matcherOptions) : [];
-	const matches = combinedMatches.slice(0, storedAnchors.length);
-	const dormantMatchResults = combinedMatches.slice(storedAnchors.length);
-	const dormantMatched = splitDormantResults(dormantSurvivors, dormantMatchResults).matched;
-
-	const activeTargets = new Set<number>();
-	for (const m of matches) if (m.tier !== "none") activeTargets.add(m.target);
-	const losers = survivorsStillDormant(dormantSurvivors, dormantMatchResults);
-	let stillDormant = losers.map((s) => s.raw);
-	if (losers.length > 0 && activeTargets.size > 0) {
-		const soloResults = await matchAnchors(losers.map((s) => s.anchor), candidateAnchors, matcherOptions);
-		stillDormant = dropDormantClaimedByActive(losers, soloResults, activeTargets).kept;
+	const snapshotDoc = Text.of(text.split(/\r\n?|\n/));
+	const since = view.state.doc.eq(snapshotDoc) ? undefined : diffChange(snapshotDoc, view.state.doc);
+	const run = startPass(view, path, text, deps.store, since);
+	const checkStopped = (): void => checkPassCurrent(view, run, deps);
+	let finished;
+	try {
+		const pass = await matchStored(record, text, deps.matcherOptions, win, deps.now?.() ?? Date.now(), checkStopped);
+		// E4: the second stage also unfolds whatever Obsidian's native restore folded on a stale
+		// offset (T1: scheduleNativeRestoreGuard re-checks this later).
+		finished = finishPass(view, run, pass, deps.store, deps.noteTrack, true);
+	} catch (err) {
+		if (!(err instanceof PassStopped)) throw err;
+		stopPass(view, run, err.reason);
+		// PR-1 R2: the record was forgotten while the match ran (for example by "Forget stored
+		// folds for this note"). Nothing was written or folded; the pass is still logged.
+		if (err.reason === "forgotten") logPass("applied");
+		return;
 	}
 
-	if (!view.dom.isConnected) return; // the pane was destroyed while matching ran
-
-	const cursorLine = cursorLineOf(view);
-	const liveAnchorKeys = liveAnchorKeySet(deps.store, path);
-
-	const plan = planRestore({
-		stored: storedAnchors,
-		matches,
-		candidates,
-		alreadyFolded: nativeFolded,
-		cursorLine,
-		liveAnchorKeys,
-	});
-	const dormantMatchedAnchors = dormantMatched.map((m) => m.anchor);
-	const dormantPlan = planRestore({
-		stored: dormantMatchedAnchors,
-		matches: dormantMatched.map((m): MatchResult => ({ tier: "exact", target: m.candidateIndex })),
-		candidates,
-		alreadyFolded: nativeFolded,
-		cursorLine,
-		liveAnchorKeys: null,
-	});
-
-	// E4: every range the shared match actually decided on (tier !== "none", foldable, active
-	// or dormant, deferred-for-G13 ones included) is "matched" and must never be unfolded.
-	// Anything native folded that isn't in this set at all is a stale offset.
-	const matchedRanges: LineRange[] = [];
-	for (const match of matches) {
-		if (match.tier === "none") continue;
-		const candidate = candidates[match.target];
-		if (candidate && isFoldable(candidate.range)) matchedRanges.push(candidate.range);
-	}
-	for (const m of dormantMatched) {
-		const candidate = candidates[m.candidateIndex];
-		if (candidate && isFoldable(candidate.range)) matchedRanges.push(candidate.range);
-	}
-	const { toUnfold } = reconcileNativeRestore(nativeFolded, matchedRanges);
-	const toFold = [...plan.toFold, ...dormantPlan.toFold].map((t) => t.range);
-	dispatchFoldAndUnfold(view, toFold, toUnfold);
-	// R8: what the guard must still treat as live right after this dispatch — the native
-	// folds it didn't unfold (protected or already matching), plus everything just folded.
-	// `matchedRanges` (protectedRanges) is passed through separately: the guard must never
-	// use it to decide what to *fold* (it includes G13-deferred and dormant-not-acted-on
-	// ranges), only what must never be unfolded. See scheduleNativeRestoreGuard's own doc
-	// comment and the T1/T8/R8 comments above `NATIVE_RESTORE_GUARD_DELAYS_MS`.
-	const knownLiveAtOpen: LineRange[] = [...nativeFolded.filter((n) => !toUnfold.some((u) => sameRange(u, n))), ...toFold];
+	// R8/T1: the guard (re)folds only what this pass folded, never unfolds what a match or a
+	// stored fold claims, and treats everything live right now as known.
 	scheduleNativeRestoreGuard(
 		view,
-		text,
-		candidates,
-		toFold,
-		matchedRanges,
-		knownLiveAtOpen,
+		finished.doc.toString(),
+		finished.blocks,
+		finished.toFold,
+		finished.protectedRanges,
+		liveFoldedLineRanges(view.state),
 		deps.store,
 		path,
 		win,
@@ -679,51 +616,9 @@ export async function restoreOnOpen(view: EditorView, path: string, text: string
 		deps.onLayoutReady,
 		deps.guardDelaysMs,
 		logNativeGuardSkip,
+		logNativeGuardChange,
+		deps.disposed,
+		passStart,
 	);
-
-	// Bookkeeping delta against a fresh store read (E3) — same discipline as restoreSettledChange.
-	const latest = deps.store.get(path);
-	if (latest) {
-		// Warkworth-46 PR-3 (T1): matched folds are stored under their block's current anchor, so
-		// the next open (hash now unchanged, exact-key lookup) finds them again.
-		const activeFolds = refreshMatchedFolds(latest.folds, storedAnchors, matches, candidates);
-
-		let dormantList = stillDormant;
-		for (let i = 0; i < storedAnchors.length; i++) {
-			if (matches[i]?.tier !== "none") continue;
-			const key = anchorKey(storedAnchors[i]);
-			if (!activeFolds.has(key)) continue; // E3: already removed meanwhile
-			activeFolds.delete(key);
-			dormantList = addDormant(dormantList, storedAnchors[i], now);
-		}
-
-		const actedDormantIdx = new Set<number>([...dormantPlan.toFold, ...dormantPlan.deferred].map((t) => t.anchorIndex));
-		for (let i = 0; i < dormantMatched.length; i++) {
-			const match = dormantMatched[i];
-			const fresh = candidates[match.candidateIndex]?.anchor ?? match.anchor;
-			if (actedDormantIdx.has(i)) {
-				activeFolds.set(anchorKey(fresh), fresh as unknown as StoredAnchor);
-				continue;
-			}
-			const candidate = candidates[match.candidateIndex];
-			const alreadyLive = candidate !== undefined && nativeFolded.some((r) => sameRange(r, candidate.range));
-			if (alreadyLive) {
-				activeFolds.set(anchorKey(fresh), fresh as unknown as StoredAnchor);
-			} else {
-				dormantList = [...dormantList, match.anchor as unknown as StoredAnchor];
-			}
-		}
-
-		deps.store.set(path, {
-			contentHash: currentHash,
-			folds: Array.from(activeFolds.values()),
-			dormant: dormantList,
-		});
-		logPass("rematched");
-		return;
-	}
-	// PR-1 R2: the record was removed while the match ran (for example by "Forget note folds"),
-	// so nothing was written and the folds were only put on screen. "rematched" would claim a
-	// data change that did not happen; the pass is still logged, as `applied` like the verbatim one.
-	logPass("applied");
+	logPass("rematched");
 }

@@ -11,7 +11,7 @@
  * The result set (the blocks that must end up folded):
  *  - a stored anchor the matcher placed (`tier` is not `none`) on a block that can fold (more than
  *    one line, as `src/restore-plan.ts` requires). A `none` result (no candidate, below threshold,
- *    ambiguous tie, capped) adds nothing, so such a block stays unfolded (rule 4, E2).
+ *    ambiguous tie) adds nothing, so such a block stays unfolded (rule 4, E2).
  *  - each block is in the set at most once, and the matcher already gives each block to at most
  *    one stored anchor; a second anchor pointing at an already taken block is ignored here too.
  *

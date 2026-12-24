@@ -105,6 +105,7 @@ describe("settle -> restore: a fold or unfold during the settle/match window win
 			store,
 			getActivePath: () => PATH,
 			matcherOptions: {
+				skipUnreachable: false,
 				chunkSize: 1,
 				yieldToHost: () => {
 					if (!removedDuringMatch) {
@@ -130,7 +131,7 @@ describe("settle -> restore: a fold or unfold during the settle/match window win
 		store.set(PATH, { contentHash: "x", folds: [REWORDED_HEADING_ANCHOR], dormant: [] });
 		const view = makeView(TEXT_WITH_TAIL);
 
-		await restoreSettledChange(view, PATH, TEXT_WITH_TAIL, { store, getActivePath: () => PATH });
+		await restoreSettledChange(view, PATH, TEXT_WITH_TAIL, { store, getActivePath: () => PATH, matcherOptions: { skipUnreachable: false } });
 
 		let folded = 0;
 		foldedRanges(view.state).between(0, view.state.doc.length, () => {

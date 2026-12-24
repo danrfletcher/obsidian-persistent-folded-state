@@ -2,7 +2,7 @@
  * src/embed-slice.ts: the slice rule per embed kind, null versus empty, hash stability, line
  * endings, cost, and the anchor property (ticket warkworth-21 PR-3: G12, GP1, E1).
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sliceEmbed } from "../../src/embed-slice";
 import { buildAnchors } from "../../src/anchors";
 import { hashText } from "../../src/fold-store";
@@ -464,16 +464,33 @@ describe("cost: one pass over the lines", () => {
 	it("the work grows with the target, not with the square of it", () => {
 		const small = ["- x ^end"].concat(Array.from({ length: 20_000 }, (_, i) => `line ${i}`)).join("\n");
 		const large = ["- x ^end"].concat(Array.from({ length: 80_000 }, (_, i) => `line ${i}`)).join("\n");
-		const time = (t: string): number => {
-			const start = performance.now();
-			sliceEmbed(t, "Missing heading");
-			return performance.now() - start;
+		// Counts how often a line is read from the array the slicer splits the target into: a
+		// count does not change with how busy the machine is, unlike a timing.
+		const lineReads = (t: string): number => {
+			let reads = 0;
+			const split = String.prototype.split;
+			const spy = vi.spyOn(String.prototype, "split").mockImplementation(function (this: string, ...args: unknown[]) {
+				const parts = Reflect.apply(split, this, args) as string[];
+				if (String(this) !== t) return parts;
+				return new Proxy(parts, {
+					get(target, key, receiver): unknown {
+						if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+						return Reflect.get(target, key, receiver) as unknown;
+					},
+				});
+			});
+			try {
+				expect(sliceEmbed(t, "Missing heading")).toBeNull();
+			} finally {
+				spy.mockRestore();
+			}
+			return reads;
 		};
-		const a = Math.max(Math.min(time(small), time(small), time(small)), 1);
-		const b = Math.min(time(large), time(large), time(large));
-		// 4x the lines: a repeated rescan per line would be ~16x; allow generous noise.
-		expect(b / a).toBeLessThan(12);
-		expect(b).toBeLessThan(500);
+		const a = lineReads(small);
+		const b = lineReads(large);
+		expect(a).toBeGreaterThanOrEqual(20_000); // the counter does see the slicer's reads
+		// 4x the lines: a repeated rescan per line would be ~16x.
+		expect(b / a).toBeLessThan(4.5);
 	});
 
 	it("a wide list of many siblings under one block does not slow the slice", () => {

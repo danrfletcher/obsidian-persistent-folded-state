@@ -1,0 +1,486 @@
+---
+title: Reading trip
+tags:
+  - fixture
+  - folds
+---
+
+## Harbour
+
+- Item 001: Sort the rope coils in the harbour before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 001
+	- Write the date for item 001 on the slate by the door, so the next person knows it was done
+- Item 002: Label the seed trays in the harbour before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 002
+	- Write the date for item 002 on the slate by the door, so the next person knows it was done
+- Item 003: Oil the chisel racks in the harbour before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 003
+	- Write the date for item 003 on the slate by the door, so the next person knows it was done
+- Item 004: Mend the index cards in the harbour before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 004
+	- Write the date for item 004 on the slate by the door, so the next person knows it was done
+- Item 005: Count the bean canes in the harbour before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 005
+	- Write the date for item 005 on the slate by the door, so the next person knows it was done
+- Item 006: Sweep the lens caps in the harbour before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 006
+	- Write the date for item 006 on the slate by the door, so the next person knows it was done
+- Item 007: Paint the proving cloths in the harbour before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 007
+	- Write the date for item 007 on the slate by the door, so the next person knows it was done
+- Item 008: Stack the oar pegs in the harbour before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 008
+	- Write the date for item 008 on the slate by the door, so the next person knows it was done
+- Item 009: Check the glaze jars in the harbour before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 009
+	- Write the date for item 009 on the slate by the door, so the next person knows it was done
+- Item 010: Wrap the lamp wicks in the harbour before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 010
+	- Write the date for item 010 on the slate by the door, so the next person knows it was done
+- Item 011: Sort the ledger pages in the harbour before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 011
+	- Write the date for item 011 on the slate by the door, so the next person knows it was done
+- Item 012: Label the storage crates in the harbour before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 012
+	- Write the date for item 012 on the slate by the door, so the next person knows it was done
+- Item 013: Oil the brass fittings in the harbour before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 013
+	- Write the date for item 013 on the slate by the door, so the next person knows it was done
+- Item 014: Mend the canvas sheets in the harbour before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 014
+	- Write the date for item 014 on the slate by the door, so the next person knows it was done
+- Item 015: Count the wire spools in the harbour before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 015
+	- Write the date for item 015 on the slate by the door, so the next person knows it was done
+
+## Orchard
+
+- Item 016: Label the rope coils in the orchard before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 016
+	- Write the date for item 016 on the slate by the door, so the next person knows it was done
+- Item 017: Oil the seed trays in the orchard before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 017
+	- Write the date for item 017 on the slate by the door, so the next person knows it was done
+- Item 018: Mend the chisel racks in the orchard before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 018
+	- Write the date for item 018 on the slate by the door, so the next person knows it was done
+- Item 019: Count the index cards in the orchard before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 019
+	- Write the date for item 019 on the slate by the door, so the next person knows it was done
+- Item 020: Sweep the bean canes in the orchard before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 020
+	- Write the date for item 020 on the slate by the door, so the next person knows it was done
+- Item 021: Paint the lens caps in the orchard before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 021
+	- Write the date for item 021 on the slate by the door, so the next person knows it was done
+- Item 022: Stack the proving cloths in the orchard before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 022
+	- Write the date for item 022 on the slate by the door, so the next person knows it was done
+- Item 023: Check the oar pegs in the orchard before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 023
+	- Write the date for item 023 on the slate by the door, so the next person knows it was done
+- Item 024: Wrap the glaze jars in the orchard before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 024
+	- Write the date for item 024 on the slate by the door, so the next person knows it was done
+- Item 025: Sort the lamp wicks in the orchard before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 025
+	- Write the date for item 025 on the slate by the door, so the next person knows it was done
+- Item 026: Label the ledger pages in the orchard before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 026
+	- Write the date for item 026 on the slate by the door, so the next person knows it was done
+- Item 027: Oil the storage crates in the orchard before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 027
+	- Write the date for item 027 on the slate by the door, so the next person knows it was done
+- Item 028: Mend the brass fittings in the orchard before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 028
+	- Write the date for item 028 on the slate by the door, so the next person knows it was done
+- Item 029: Count the canvas sheets in the orchard before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 029
+	- Write the date for item 029 on the slate by the door, so the next person knows it was done
+- Item 030: Sweep the wire spools in the orchard before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 030
+	- Write the date for item 030 on the slate by the door, so the next person knows it was done
+
+## Workshop
+
+- Item 031: Oil the rope coils in the workshop before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 031
+	- Write the date for item 031 on the slate by the door, so the next person knows it was done
+- Item 032: Mend the seed trays in the workshop before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 032
+	- Write the date for item 032 on the slate by the door, so the next person knows it was done
+- Item 033: Count the chisel racks in the workshop before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 033
+	- Write the date for item 033 on the slate by the door, so the next person knows it was done
+- Item 034: Sweep the index cards in the workshop before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 034
+	- Write the date for item 034 on the slate by the door, so the next person knows it was done
+- Item 035: Paint the bean canes in the workshop before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 035
+	- Write the date for item 035 on the slate by the door, so the next person knows it was done
+- Item 036: Stack the lens caps in the workshop before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 036
+	- Write the date for item 036 on the slate by the door, so the next person knows it was done
+- Item 037: Check the proving cloths in the workshop before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 037
+	- Write the date for item 037 on the slate by the door, so the next person knows it was done
+- Item 038: Wrap the oar pegs in the workshop before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 038
+	- Write the date for item 038 on the slate by the door, so the next person knows it was done
+- Item 039: Sort the glaze jars in the workshop before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 039
+	- Write the date for item 039 on the slate by the door, so the next person knows it was done
+- Item 040: Label the lamp wicks in the workshop before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 040
+	- Write the date for item 040 on the slate by the door, so the next person knows it was done
+- Item 041: Oil the ledger pages in the workshop before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 041
+	- Write the date for item 041 on the slate by the door, so the next person knows it was done
+- Item 042: Mend the storage crates in the workshop before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 042
+	- Write the date for item 042 on the slate by the door, so the next person knows it was done
+- Item 043: Count the brass fittings in the workshop before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 043
+	- Write the date for item 043 on the slate by the door, so the next person knows it was done
+- Item 044: Sweep the canvas sheets in the workshop before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 044
+	- Write the date for item 044 on the slate by the door, so the next person knows it was done
+- Item 045: Paint the wire spools in the workshop before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 045
+	- Write the date for item 045 on the slate by the door, so the next person knows it was done
+
+## Library
+
+- Item 046: Mend the rope coils in the library before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 046
+	- Write the date for item 046 on the slate by the door, so the next person knows it was done
+- Item 047: Count the seed trays in the library before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 047
+	- Write the date for item 047 on the slate by the door, so the next person knows it was done
+- Item 048: Sweep the chisel racks in the library before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 048
+	- Write the date for item 048 on the slate by the door, so the next person knows it was done
+- Item 049: Paint the index cards in the library before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 049
+	- Write the date for item 049 on the slate by the door, so the next person knows it was done
+- Item 050: Stack the bean canes in the library before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 050
+	- Write the date for item 050 on the slate by the door, so the next person knows it was done
+- Item 051: Check the lens caps in the library before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 051
+	- Write the date for item 051 on the slate by the door, so the next person knows it was done
+- Item 052: Wrap the proving cloths in the library before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 052
+	- Write the date for item 052 on the slate by the door, so the next person knows it was done
+- Item 053: Sort the oar pegs in the library before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 053
+	- Write the date for item 053 on the slate by the door, so the next person knows it was done
+- Item 054: Label the glaze jars in the library before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 054
+	- Write the date for item 054 on the slate by the door, so the next person knows it was done
+- Item 055: Oil the lamp wicks in the library before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 055
+	- Write the date for item 055 on the slate by the door, so the next person knows it was done
+- Item 056: Mend the ledger pages in the library before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 056
+	- Write the date for item 056 on the slate by the door, so the next person knows it was done
+- Item 057: Count the storage crates in the library before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 057
+	- Write the date for item 057 on the slate by the door, so the next person knows it was done
+- Item 058: Sweep the brass fittings in the library before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 058
+	- Write the date for item 058 on the slate by the door, so the next person knows it was done
+- Item 059: Paint the canvas sheets in the library before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 059
+	- Write the date for item 059 on the slate by the door, so the next person knows it was done
+- Item 060: Stack the wire spools in the library before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 060
+	- Write the date for item 060 on the slate by the door, so the next person knows it was done
+
+## Allotment
+
+- Item 061: Count the rope coils in the allotment before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 061
+	- Write the date for item 061 on the slate by the door, so the next person knows it was done
+- Item 062: Sweep the seed trays in the allotment before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 062
+	- Write the date for item 062 on the slate by the door, so the next person knows it was done
+- Item 063: Paint the chisel racks in the allotment before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 063
+	- Write the date for item 063 on the slate by the door, so the next person knows it was done
+- Item 064: Stack the index cards in the allotment before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 064
+	- Write the date for item 064 on the slate by the door, so the next person knows it was done
+- Item 065: Check the bean canes in the allotment before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 065
+	- Write the date for item 065 on the slate by the door, so the next person knows it was done
+- Item 066: Wrap the lens caps in the allotment before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 066
+	- Write the date for item 066 on the slate by the door, so the next person knows it was done
+- Item 067: Sort the proving cloths in the allotment before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 067
+	- Write the date for item 067 on the slate by the door, so the next person knows it was done
+- Item 068: Label the oar pegs in the allotment before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 068
+	- Write the date for item 068 on the slate by the door, so the next person knows it was done
+- Item 069: Oil the glaze jars in the allotment before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 069
+	- Write the date for item 069 on the slate by the door, so the next person knows it was done
+- Item 070: Mend the lamp wicks in the allotment before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 070
+	- Write the date for item 070 on the slate by the door, so the next person knows it was done
+- Item 071: Count the ledger pages in the allotment before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 071
+	- Write the date for item 071 on the slate by the door, so the next person knows it was done
+- Item 072: Sweep the storage crates in the allotment before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 072
+	- Write the date for item 072 on the slate by the door, so the next person knows it was done
+- Item 073: Paint the brass fittings in the allotment before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 073
+	- Write the date for item 073 on the slate by the door, so the next person knows it was done
+- Item 074: Stack the canvas sheets in the allotment before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 074
+	- Write the date for item 074 on the slate by the door, so the next person knows it was done
+- Item 075: Check the wire spools in the allotment before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 075
+	- Write the date for item 075 on the slate by the door, so the next person knows it was done
+
+## Observatory
+
+- Item 076: Sweep the rope coils in the observatory before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 076
+	- Write the date for item 076 on the slate by the door, so the next person knows it was done
+- Item 077: Paint the seed trays in the observatory before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 077
+	- Write the date for item 077 on the slate by the door, so the next person knows it was done
+- Item 078: Stack the chisel racks in the observatory before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 078
+	- Write the date for item 078 on the slate by the door, so the next person knows it was done
+- Item 079: Check the index cards in the observatory before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 079
+	- Write the date for item 079 on the slate by the door, so the next person knows it was done
+- Item 080: Wrap the bean canes in the observatory before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 080
+	- Write the date for item 080 on the slate by the door, so the next person knows it was done
+- Item 081: Sort the lens caps in the observatory before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 081
+	- Write the date for item 081 on the slate by the door, so the next person knows it was done
+- Item 082: Label the proving cloths in the observatory before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 082
+	- Write the date for item 082 on the slate by the door, so the next person knows it was done
+- Item 083: Oil the oar pegs in the observatory before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 083
+	- Write the date for item 083 on the slate by the door, so the next person knows it was done
+- Item 084: Mend the glaze jars in the observatory before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 084
+	- Write the date for item 084 on the slate by the door, so the next person knows it was done
+- Item 085: Count the lamp wicks in the observatory before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 085
+	- Write the date for item 085 on the slate by the door, so the next person knows it was done
+- Item 086: Sweep the ledger pages in the observatory before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 086
+	- Write the date for item 086 on the slate by the door, so the next person knows it was done
+- Item 087: Paint the storage crates in the observatory before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 087
+	- Write the date for item 087 on the slate by the door, so the next person knows it was done
+- Item 088: Stack the brass fittings in the observatory before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 088
+	- Write the date for item 088 on the slate by the door, so the next person knows it was done
+- Item 089: Check the canvas sheets in the observatory before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 089
+	- Write the date for item 089 on the slate by the door, so the next person knows it was done
+- Item 090: Wrap the wire spools in the observatory before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 090
+	- Write the date for item 090 on the slate by the door, so the next person knows it was done
+
+## Bakery
+
+- Item 091: Paint the rope coils in the bakery before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 091
+	- Write the date for item 091 on the slate by the door, so the next person knows it was done
+- Item 092: Stack the seed trays in the bakery before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 092
+	- Write the date for item 092 on the slate by the door, so the next person knows it was done
+- Item 093: Check the chisel racks in the bakery before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 093
+	- Write the date for item 093 on the slate by the door, so the next person knows it was done
+- Item 094: Wrap the index cards in the bakery before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 094
+	- Write the date for item 094 on the slate by the door, so the next person knows it was done
+- Item 095: Sort the bean canes in the bakery before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 095
+	- Write the date for item 095 on the slate by the door, so the next person knows it was done
+- Item 096: Label the lens caps in the bakery before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 096
+	- Write the date for item 096 on the slate by the door, so the next person knows it was done
+- Item 097: Oil the proving cloths in the bakery before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 097
+	- Write the date for item 097 on the slate by the door, so the next person knows it was done
+- Item 098: Mend the oar pegs in the bakery before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 098
+	- Write the date for item 098 on the slate by the door, so the next person knows it was done
+- Item 099: Count the glaze jars in the bakery before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 099
+	- Write the date for item 099 on the slate by the door, so the next person knows it was done
+- Item 100: Sweep the lamp wicks in the bakery before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 100
+	- Write the date for item 100 on the slate by the door, so the next person knows it was done
+- Item 101: Paint the ledger pages in the bakery before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 101
+	- Write the date for item 101 on the slate by the door, so the next person knows it was done
+- Item 102: Stack the storage crates in the bakery before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 102
+	- Write the date for item 102 on the slate by the door, so the next person knows it was done
+- Item 103: Check the brass fittings in the bakery before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 103
+	- Write the date for item 103 on the slate by the door, so the next person knows it was done
+- Item 104: Wrap the canvas sheets in the bakery before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 104
+	- Write the date for item 104 on the slate by the door, so the next person knows it was done
+- Item 105: Sort the wire spools in the bakery before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 105
+	- Write the date for item 105 on the slate by the door, so the next person knows it was done
+
+## Boatshed
+
+- Item 106: Stack the rope coils in the boatshed before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 106
+	- Write the date for item 106 on the slate by the door, so the next person knows it was done
+- Item 107: Check the seed trays in the boatshed before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 107
+	- Write the date for item 107 on the slate by the door, so the next person knows it was done
+- Item 108: Wrap the chisel racks in the boatshed before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 108
+	- Write the date for item 108 on the slate by the door, so the next person knows it was done
+- Item 109: Sort the index cards in the boatshed before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 109
+	- Write the date for item 109 on the slate by the door, so the next person knows it was done
+- Item 110: Label the bean canes in the boatshed before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 110
+	- Write the date for item 110 on the slate by the door, so the next person knows it was done
+- Item 111: Oil the lens caps in the boatshed before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 111
+	- Write the date for item 111 on the slate by the door, so the next person knows it was done
+- Item 112: Mend the proving cloths in the boatshed before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 112
+	- Write the date for item 112 on the slate by the door, so the next person knows it was done
+- Item 113: Count the oar pegs in the boatshed before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 113
+	- Write the date for item 113 on the slate by the door, so the next person knows it was done
+- Item 114: Sweep the glaze jars in the boatshed before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 114
+	- Write the date for item 114 on the slate by the door, so the next person knows it was done
+- Item 115: Paint the lamp wicks in the boatshed before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 115
+	- Write the date for item 115 on the slate by the door, so the next person knows it was done
+- Item 116: Stack the ledger pages in the boatshed before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 116
+	- Write the date for item 116 on the slate by the door, so the next person knows it was done
+- Item 117: Check the storage crates in the boatshed before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 117
+	- Write the date for item 117 on the slate by the door, so the next person knows it was done
+- Item 118: Wrap the brass fittings in the boatshed before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 118
+	- Write the date for item 118 on the slate by the door, so the next person knows it was done
+- Item 119: Sort the canvas sheets in the boatshed before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 119
+	- Write the date for item 119 on the slate by the door, so the next person knows it was done
+- Item 120: Label the wire spools in the boatshed before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 120
+	- Write the date for item 120 on the slate by the door, so the next person knows it was done
+
+## Pottery
+
+- Item 121: Check the rope coils in the pottery before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 121
+	- Write the date for item 121 on the slate by the door, so the next person knows it was done
+- Item 122: Wrap the seed trays in the pottery before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 122
+	- Write the date for item 122 on the slate by the door, so the next person knows it was done
+- Item 123: Sort the chisel racks in the pottery before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 123
+	- Write the date for item 123 on the slate by the door, so the next person knows it was done
+- Item 124: Label the index cards in the pottery before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 124
+	- Write the date for item 124 on the slate by the door, so the next person knows it was done
+- Item 125: Oil the bean canes in the pottery before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 125
+	- Write the date for item 125 on the slate by the door, so the next person knows it was done
+- Item 126: Mend the lens caps in the pottery before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 126
+	- Write the date for item 126 on the slate by the door, so the next person knows it was done
+- Item 127: Count the proving cloths in the pottery before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 127
+	- Write the date for item 127 on the slate by the door, so the next person knows it was done
+- Item 128: Sweep the oar pegs in the pottery before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 128
+	- Write the date for item 128 on the slate by the door, so the next person knows it was done
+- Item 129: Paint the glaze jars in the pottery before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 129
+	- Write the date for item 129 on the slate by the door, so the next person knows it was done
+- Item 130: Stack the lamp wicks in the pottery before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 130
+	- Write the date for item 130 on the slate by the door, so the next person knows it was done
+- Item 131: Check the ledger pages in the pottery before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 131
+	- Write the date for item 131 on the slate by the door, so the next person knows it was done
+- Item 132: Wrap the storage crates in the pottery before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 132
+	- Write the date for item 132 on the slate by the door, so the next person knows it was done
+- Item 133: Sort the brass fittings in the pottery before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 133
+	- Write the date for item 133 on the slate by the door, so the next person knows it was done
+- Item 134: Label the canvas sheets in the pottery before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 134
+	- Write the date for item 134 on the slate by the door, so the next person knows it was done
+- Item 135: Oil the wire spools in the pottery before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 135
+	- Write the date for item 135 on the slate by the door, so the next person knows it was done
+
+## Signalbox
+
+- Item 136: Wrap the rope coils in the signalbox before the weather turns again
+	- Note which of the rope coils need a second look, and put those to one side for item 136
+	- Write the date for item 136 on the slate by the door, so the next person knows it was done
+- Item 137: Sort the seed trays in the signalbox before the weather turns again
+	- Note which of the seed trays need a second look, and put those to one side for item 137
+	- Write the date for item 137 on the slate by the door, so the next person knows it was done
+- Item 138: Label the chisel racks in the signalbox before the weather turns again
+	- Note which of the chisel racks need a second look, and put those to one side for item 138
+	- Write the date for item 138 on the slate by the door, so the next person knows it was done
+- Item 139: Oil the index cards in the signalbox before the weather turns again
+	- Note which of the index cards need a second look, and put those to one side for item 139
+	- Write the date for item 139 on the slate by the door, so the next person knows it was done
+- Item 140: Mend the bean canes in the signalbox before the weather turns again
+	- Note which of the bean canes need a second look, and put those to one side for item 140
+	- Write the date for item 140 on the slate by the door, so the next person knows it was done
+- Item 141: Count the lens caps in the signalbox before the weather turns again
+	- Note which of the lens caps need a second look, and put those to one side for item 141
+	- Write the date for item 141 on the slate by the door, so the next person knows it was done
+- Item 142: Sweep the proving cloths in the signalbox before the weather turns again
+	- Note which of the proving cloths need a second look, and put those to one side for item 142
+	- Write the date for item 142 on the slate by the door, so the next person knows it was done
+- Item 143: Paint the oar pegs in the signalbox before the weather turns again
+	- Note which of the oar pegs need a second look, and put those to one side for item 143
+	- Write the date for item 143 on the slate by the door, so the next person knows it was done
+- Item 144: Stack the glaze jars in the signalbox before the weather turns again
+	- Note which of the glaze jars need a second look, and put those to one side for item 144
+	- Write the date for item 144 on the slate by the door, so the next person knows it was done
+- Item 145: Check the lamp wicks in the signalbox before the weather turns again
+	- Note which of the lamp wicks need a second look, and put those to one side for item 145
+	- Write the date for item 145 on the slate by the door, so the next person knows it was done
+- Item 146: Wrap the ledger pages in the signalbox before the weather turns again
+	- Note which of the ledger pages need a second look, and put those to one side for item 146
+	- Write the date for item 146 on the slate by the door, so the next person knows it was done
+- Item 147: Sort the storage crates in the signalbox before the weather turns again
+	- Note which of the storage crates need a second look, and put those to one side for item 147
+	- Write the date for item 147 on the slate by the door, so the next person knows it was done
+- Item 148: Label the brass fittings in the signalbox before the weather turns again
+	- Note which of the brass fittings need a second look, and put those to one side for item 148
+	- Write the date for item 148 on the slate by the door, so the next person knows it was done
+- Item 149: Oil the canvas sheets in the signalbox before the weather turns again
+	- Note which of the canvas sheets need a second look, and put those to one side for item 149
+	- Write the date for item 149 on the slate by the door, so the next person knows it was done
+- Item 150: Mend the wire spools in the signalbox before the weather turns again
+	- Note which of the wire spools need a second look, and put those to one side for item 150
+	- Write the date for item 150 on the slate by the door, so the next person knows it was done

@@ -138,9 +138,9 @@ describe("DiagnosticLogWriter: the cap and trimming on load", () => {
 
 	it.each([
 		{ existing: 1, expected: 2 },
-		{ existing: 999, expected: 1000 },
-		{ existing: 1000, expected: 1000 },
-		{ existing: 1500, expected: 1000 },
+		{ existing: 2999, expected: 3000 },
+		{ existing: 3000, expected: 3000 },
+		{ existing: 4500, expected: 3000 },
 	])("a file of $existing lines plus one append holds $expected, new line last, oldest gone", async ({ existing, expected }) => {
 		const { adapter, writer } = make();
 		seed(adapter, existing);
@@ -149,10 +149,10 @@ describe("DiagnosticLogWriter: the cap and trimming on load", () => {
 		const lines = seeds(adapter);
 		expect(lines).toHaveLength(expected);
 		expect((JSON.parse(lines[lines.length - 1]) as { path: string }).path).toBe("newest.md");
-		if (existing >= 1000) {
-			// The newest 999 seeds survive; the oldest are gone.
-			expect(lines[0]).toBe(`{"seed":${existing - 999}}`);
-			expect(lines[998]).toBe(`{"seed":${existing - 1}}`);
+		if (existing >= 3000) {
+			// The newest 2,999 seeds survive; the oldest are gone.
+			expect(lines[0]).toBe(`{"seed":${existing - 2999}}`);
+			expect(lines[2998]).toBe(`{"seed":${existing - 1}}`);
 		} else {
 			expect(lines[0]).toBe('{"seed":0}');
 		}
@@ -160,7 +160,7 @@ describe("DiagnosticLogWriter: the cap and trimming on load", () => {
 
 	it("an over-cap file is trimmed on first load and an in-cap file is not rewritten", async () => {
 		const a = make();
-		seed(a.adapter, 1500);
+		seed(a.adapter, 4500);
 		a.writer.log(entry());
 		await a.writer.drain();
 		expect(a.adapter.calls.filter((c) => c.method === "write")).toHaveLength(2); // the trim on load, then the at-cap rewrite for the new line
@@ -182,13 +182,13 @@ describe("DiagnosticLogWriter: the cap and trimming on load", () => {
 		expect(result[9]).toBe("p36.md");
 	});
 
-	it("the default cap is 1,000 lines", async () => {
+	it("the default cap is 3,000 lines", async () => {
 		const { adapter, writer } = make();
-		seed(adapter, 1000);
+		seed(adapter, 3000);
 		writer.log(entry({ path: "last.md" }));
 		writer.log(entry({ path: "last2.md" }));
 		await writer.drain();
-		expect(seeds(adapter)).toHaveLength(1000);
+		expect(seeds(adapter)).toHaveLength(3000);
 		expect(paths(adapter).slice(-2)).toEqual(["last.md", "last2.md"]);
 	});
 

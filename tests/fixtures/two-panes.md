@@ -1,0 +1,10 @@
+- [ ] Plant the herb bed
+    - [ ] Clear the weeds
+        - [ ] Pull out the long roots
+    - [ ] Add compost
+        - [ ] Mix it into the soil
+- [ ] Paint the garden shed
+    - [ ] Sand the old door
+        - [ ] Start with rough paper
+    - [ ] Buy a tin of primer
+        - [ ] Check the colour chart
