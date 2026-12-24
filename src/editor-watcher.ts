@@ -53,6 +53,16 @@
  * key is still stored — so one the user has since unfolded, or "Forget stored folds for this
  * note" removed, stays open. A new pass replaces the list, and moving to another note empties it.
  *
+ * The native-restore guard (src/open-restore.ts) ends at the user's first fold or unfold in a
+ * pane. Obsidian's own restore cannot be told apart by one transaction, so untagged fold effects
+ * are judged once per task, in a queued microtask: they are Obsidian's when the task also brought
+ * a new editor state (a new instance here), or when a fold follows an unfold-all (a transaction
+ * that leaves no block folded) in it. Anything else is the user's. A new instance also restarts
+ * the pane's guard. Folds that come with a new state that replaced another in the same editor (how
+ * Obsidian loads a note) are also not recorded, nor logged for a running pass, when the note's
+ * record was matched against other text: Obsidian restores by line number, and a recorded stale
+ * fold would be matched and protected by the open pass like one of the user's.
+ *
  * Non-Markdown views (editorInfoField resolving to no file, or a file whose extension isn't
  * "md") are ignored entirely: neither the settle timer, the fold recorder nor the restore ever
  * runs for them (F3: no fold is ever applied outside a Markdown editor).
@@ -118,6 +128,7 @@
  * recheck agree on the same candidate for the same live fold either way.
  */
 import { ChangeSet, type Text, type Transaction } from "@codemirror/state";
+import { foldedRanges, foldEffect, unfoldEffect } from "@codemirror/language";
 import { ViewPlugin, type EditorView, type ViewUpdate, type PluginValue } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
 import { classifyTransaction } from "./transaction-classifier";
@@ -139,11 +150,13 @@ import {
 	type DeferredFoldTarget,
 } from "./fold-restorer";
 import { buildBaseline } from "./baseline";
+import { dropNativeRestoreGuard, endNativeRestoreGuard, noteNativeRestore, restartNativeRestoreGuard } from "./open-restore";
 import { checkPass, runSerialised, type LoadWaitIo, type PassGate } from "./load-wait";
 import { groupCandidatesByStartLine, liveFoldedLineRanges, resolveCandidateForLiveRange } from "./live-folds";
 import { anchorKey, buildAnchors, parseAnchor } from "./anchors";
 import type { MatcherOptions } from "./matcher";
-import type { FoldStore } from "./fold-store";
+import { hashText, type FoldStore } from "./fold-store";
+import { needsRematchOnOpen } from "./vault-lifecycle";
 import { diagnosticEntry, recordCounts, reportDiagnostic, type DiagnosticOutcome, type DiagnosticSink } from "./diagnostic-log";
 import type { StoredAnchor } from "./types";
 
@@ -224,6 +237,41 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 	const releasedFor = new WeakMap<EditorView, string>();
 	const noteTrack = deps.noteTrack ?? noteTrackFor(deps.store);
 
+	/** What the current task has brought a pane, for the native-restore guard. */
+	interface PaneTask {
+		newState: boolean;
+		/** The new state replaced another in the same editor (`setState`): a note loaded. */
+		loaded: boolean;
+		unfoldedAll: boolean;
+		restored: boolean;
+		acted: boolean;
+	}
+	const tasks = new WeakMap<EditorView, PaneTask>();
+
+	/** The record of `view`'s current task, judged when the task ends. */
+	function taskOf(view: EditorView): PaneTask {
+		const current = tasks.get(view);
+		if (current) return current;
+		const task: PaneTask = { newState: false, loaded: false, unfoldedAll: false, restored: false, acted: false };
+		tasks.set(view, task);
+		queueMicrotask(() => {
+			tasks.delete(view);
+			if (task.newState) return; // the restart already covers Obsidian's folds
+			if (task.restored) noteNativeRestore(view);
+			else if (task.acted) endNativeRestoreGuard(view);
+		});
+		return task;
+	}
+
+	/** Notes `tr`'s untagged fold effects on the pane's task. */
+	function noteFoldEffects(view: EditorView, tr: Transaction): void {
+		if (!hasUserFolds(tr)) return;
+		const task = taskOf(view);
+		task.acted = true;
+		if (task.unfoldedAll && tr.effects.some((effect) => effect.is(foldEffect))) task.restored = true;
+		if (tr.effects.some((effect) => effect.is(unfoldEffect)) && foldedRanges(tr.state).size === 0) task.unfoldedAll = true;
+	}
+
 	/** The wait's view of the outside world for `view`: whatever `makeIo` builds, except the pane's
 	 * file path, which this file reads from the pane's own state like every other check here. */
 	function ioFor(view: EditorView, path: string): LoadWaitIo {
@@ -273,6 +321,13 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 			);
 			this.copies = new SettleDebouncer((path) => this.showAfterCopy(path), deps.flushDelayMs ?? 150, deps.window ?? window);
 			const opened = activeMarkdownPath(view);
+			// A new editor state: folds arriving in this task are Obsidian's.
+			const task = taskOf(view);
+			task.newState = true;
+			// CM6 builds a new view's plugins before it draws any line; under `setState` the old
+			// state's lines are still there.
+			task.loaded = view.contentDOM.firstChild !== null;
+			restartNativeRestoreGuard(view, opened);
 			if (opened) this.note = noteTrack.open(opened, this, view.state.doc);
 
 			// PR-3 (E2): text that arrives through `EditorView.setState` gives no transaction, so
@@ -559,6 +614,7 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 		 * what was waiting on it and joins the new one's. */
 		private moveTo(path: string | null, doc: Text | null): void {
 			this.leaveNote();
+			dropNativeRestoreGuard(this.view, path);
 			this.pendingDeferred = [];
 			this.copies.cancel();
 			if (path) this.note = noteTrack.open(path, this, doc);
@@ -573,6 +629,12 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 			return this.note !== null && noteTrack.nonUserChange(this.note, this, tr);
 		}
 
+		/** True when `path` has a record that was matched against text other than `doc`. */
+		private textChanged(path: string, doc: Text): boolean {
+			const record = deps.store.get(path);
+			return record !== undefined && needsRematchOnOpen(record.contentHash, hashText(doc.toString()));
+		}
+
 		update(update: ViewUpdate): void {
 			if (update.transactions.length === 0) return;
 			const path = activeMarkdownPath(update.view);
@@ -582,7 +644,13 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 				this.moveTo(path, classifyTransaction(first) === "non-user" ? null : update.startState.doc);
 			}
 			keepPassLog(update.view, path);
+			for (const tr of update.transactions) noteFoldEffects(update.view, tr);
 			if (!path) return;
+
+			// Folds that come with a note loaded into the editor are Obsidian's own restore, by line
+			// number. On text other than the record was matched against they may name the wrong
+			// blocks, so they are not the user's. With no record yet they are what a first open records.
+			const stale = tasks.get(update.view)?.loaded === true && update.transactions.some(hasUserFolds) && this.textChanged(path, update.state.doc);
 
 			for (const tr of update.transactions) {
 				try {
@@ -592,12 +660,12 @@ export function createEditorWatcher(deps: EditorWatcherDeps) {
 					if (cls === "user" && this.note) noteTrack.typed(this.note, this, tr);
 					const copy = cls === "non-user" && this.isCopy(tr);
 					const read = hasUserFolds(tr) ? noteTrack.refresh(path) : null;
-					recordFoldEffects(deps.store, path, tr, deps.diagnosticLog, read);
+					if (!stale) recordFoldEffects(deps.store, path, tr, deps.diagnosticLog, read);
 					// What a running (or coming) restore pass has to know about.
 					if (cls === "non-user" && !copy && !tr.newDoc.eq(tr.startState.doc)) {
 						logOutsideChange(update.view, path, deps.store, tr.changes, tr.startState.doc, tr.newDoc);
 					} else logTyped(update.view, tr);
-					logActions(update.view, tr, path, deps.store);
+					if (!stale) logActions(update.view, tr, path, deps.store);
 					if (copy) this.copies.trigger(path);
 					if (cls === "non-user" && !copy) {
 						this.copies.cancel(); // the pass this change starts shows the folds

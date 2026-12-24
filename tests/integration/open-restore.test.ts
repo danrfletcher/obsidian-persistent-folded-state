@@ -284,8 +284,9 @@ describe("open-restore via the plugin's file-open handler", () => {
 
 		const staleFrom = view.state.doc.line(1).to;
 		const staleTo = view.state.doc.line(2).to;
-		// Deliberately untagged (no OWN_FOLD_ANNOTATION) — this is what a late, genuinely
-		// native restore transaction looks like to src/fold-recorder.ts.
+		// Deliberately untagged (no OWN_FOLD_ANNOTATION), and as Obsidian does it: unfold all,
+		// then fold, in one task.
+		view.dispatch({ effects: unfoldEffect.of({ from: view.state.doc.line(3).to, to: view.state.doc.line(4).to }) });
 		view.dispatch({ effects: foldEffect.of({ from: staleFrom, to: staleTo }) });
 
 		await advance(300);
@@ -494,7 +495,7 @@ describe("open-restore via the plugin's file-open handler", () => {
 	}, 10000);
 
 	it(
-		"T19/T20/T22: a native restore that replaces the pane's whole fold state (unfolding the matched target and folding a stale offset, in the same transaction) well after the guard's first check already found nothing stale is still corrected, and the spurious anchor it plants is cleaned up",
+		"T19/T20/T22: a native restore that replaces the pane's whole fold state (unfolding the matched target and folding a stale offset, in the same task) well after the guard's first check already found nothing stale is still corrected, and the spurious anchor it plants is cleaned up",
 		async () => {
 			const app = new App();
 			(app.vault as unknown as MockVault).setExists(NOTE_PATH);
@@ -526,26 +527,24 @@ describe("open-restore via the plugin's file-open handler", () => {
 			vi.useFakeTimers();
 			openFile(app, NOTE_PATH, view);
 			// Past the 10ms check, which finds "## Tuesday" (lines 3-4) correctly live and
-			// nothing else — the guard's simple one-shot decision is already spent here,
-			// finding nothing to correct.
+			// nothing else: the guard's first check is already spent here, finding nothing to
+			// correct.
 			await advance(25);
 			expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 3, endLine: 4 }]);
 
 			// Real Obsidian has been observed, live, replacing a pane's whole fold state well
 			// after this guard's first check already ran: the plugin's own correctly-matched
 			// fold is undone and a stale offset from the file's old (pre-edit) line numbering
-			// is applied instead, both in one untagged transaction.
+			// is applied instead: untagged, unfold all then fold, in one task.
 			const staleFrom = view.state.doc.line(1).to;
 			const staleTo = view.state.doc.line(2).to;
 			const tuesdayFrom = view.state.doc.line(3).to;
 			const tuesdayTo = view.state.doc.line(4).to;
-			view.dispatch({
-				effects: [unfoldEffect.of({ from: tuesdayFrom, to: tuesdayTo }), foldEffect.of({ from: staleFrom, to: staleTo })],
-			});
+			view.dispatch({ effects: unfoldEffect.of({ from: tuesdayFrom, to: tuesdayTo }) });
+			view.dispatch({ effects: foldEffect.of({ from: staleFrom, to: staleTo }) });
 			expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 1, endLine: 2 }]); // stale, uncorrected so far
 
-			// Past the 40ms check — the correlated "target missing + new stale fold" signal
-			// (nativeChurn) corrects it even though the simple one-shot already decided.
+			// Past the 40ms check, which corrects it though the first check already ran.
 			await advance(60);
 
 			expect(liveFoldedLineRanges(view)).toEqual([{ startLine: 3, endLine: 4 }]);
@@ -602,9 +601,8 @@ describe("open-restore via the plugin's file-open handler", () => {
 		it("native churn unfolds the target while a stale fold appears: the anchor the recorder dropped is stored again, and the target is refolded", async () => {
 			const { plugin, view, tuesday } = await openGuarded();
 			const setSpy = vi.spyOn(plugin.store, "set");
-			view.dispatch({
-				effects: [unfoldEffect.of(tuesday), foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(2).to })],
-			});
+			view.dispatch({ effects: unfoldEffect.of(tuesday) });
+			view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(2).to }) });
 			// The recorder has just taken the untagged unfold for the user's own: the anchor is gone.
 			expect(foldTexts(plugin)).not.toContain("tuesday");
 
